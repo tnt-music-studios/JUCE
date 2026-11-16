@@ -1174,7 +1174,11 @@ auto Typeface::createSystemTypefaceFor (Span<const std::byte> data) -> Ptr
         std::shared_ptr<CachedTypefaces> cache;
     };
 
-    return new CachingWrapper { createFromDataImpl (data) };
+    // Bytes no platform backend can open yield a null typeface, never a wrapper around one.
+    if (auto created = createFromDataImpl (data))
+        return new CachingWrapper { std::move (created) };
+
+    return {};
 }
 
 //==============================================================================
