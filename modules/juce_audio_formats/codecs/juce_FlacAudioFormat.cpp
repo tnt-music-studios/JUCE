@@ -145,11 +145,20 @@ public:
                 // accurately than this. Probably fixed in newer versions of the library, though.
                 bufferedRange = emptyRange (requestedStart & ~511);
                 FLAC__stream_decoder_seek_absolute (decoder, (FLAC__uint64) bufferedRange.getStart());
-                return;
+            }
+            else
+            {
+                bufferedRange = emptyRange (bufferedRange.getEnd());
+                FLAC__stream_decoder_process_single (decoder);
             }
 
-            bufferedRange = emptyRange (bufferedRange.getEnd());
-            FLAC__stream_decoder_process_single (decoder);
+            // The frame decoded can end before the position asked for, when a block is not a
+            // multiple of 512 frames long: decode on until the reservoir holds it
+            while (! bufferedRange.isEmpty() && bufferedRange.getEnd() <= requestedStart)
+            {
+                bufferedRange = emptyRange (bufferedRange.getEnd());
+                FLAC__stream_decoder_process_single (decoder);
+            }
         };
 
         const auto remainingSamples = Reservoir::doBufferedRead (Range<int64> { startSampleInFile, startSampleInFile + numSamples },
