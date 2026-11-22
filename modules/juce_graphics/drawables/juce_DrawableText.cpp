@@ -251,7 +251,7 @@ Path DrawableText::getOutlineAsPath() const
 
 bool DrawableText::replaceColour (Colour originalColour, Colour replacementColour)
 {
-    if (colour != originalColour)
+    if (! fill.isColour() || fill.colour != originalColour)
         return false;
 
     setColour (replacementColour);

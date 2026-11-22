@@ -70,8 +70,9 @@ public:
     /** Sets a fill type for the text. */
     void setFill (const FillType& newFill);
 
-    /** Returns the current text colour. */
-    Colour getColour() const noexcept                                   { return colour; }
+    /** Returns the current text colour: the fill's colour. For a fill that is not a solid
+        colour, see FillType::colour. */
+    Colour getColour() const noexcept                                   { return fill.colour; }
 
     /** Changes the properties of the outline that will be drawn around the text.
 
@@ -151,7 +152,6 @@ private:
     float fontHScale = font.getHorizontalScale();
     String text;
     bool preserveWhitespace = false;
-    Colour colour { Colours::black };
     FillType fill;
     Justification justification { Justification::centredLeft };
     StrokeOptions strokeOptions = StrokeOptions{}.withWidth (0.0f);
