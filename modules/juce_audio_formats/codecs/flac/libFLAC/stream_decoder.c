@@ -3647,11 +3647,11 @@ void send_error_to_client_(const FLAC__StreamDecoder *decoder, FLAC__StreamDecod
 
 FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 stream_length, FLAC__uint64 target_sample)
 {
-	FLAC__uint64 first_frame_offset = decoder->private_->first_frame_offset, lower_bound, upper_bound, lower_bound_sample, upper_bound_sample, this_frame_sample;
+	FLAC__uint64 first_frame_offset = decoder->private_->first_frame_offset, lower_bound, upper_bound, lower_bound_sample, upper_bound_sample, this_frame_sample, span;
 	FLAC__int64 pos = -1;
 	int i;
 	uint32_t approx_bytes_per_frame;
-	FLAC__bool first_seek = true, seek_from_lower_bound = false;
+	FLAC__bool bisect_next = false;
 	const FLAC__uint64 total_samples = FLAC__stream_decoder_get_total_samples(decoder);
 	const uint32_t min_blocksize = decoder->private_->stream_info.data.stream_info.min_blocksize;
 	const uint32_t max_blocksize = decoder->private_->stream_info.data.stream_info.max_blocksize;
@@ -3798,8 +3798,10 @@ FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 s
 			decoder->protected_->state = FLAC__STREAM_DECODER_SEEK_ERROR;
 			return false;
 		}
-		if(seek_from_lower_bound) {
-			pos = lower_bound;
+		/* every step must at least halve the byte range; a guess that did not is followed by the midpoint */
+		span = upper_bound - lower_bound;
+		if(bisect_next) {
+			pos = (FLAC__int64)(lower_bound + span / 2);
 		}
 		else {
 #ifndef FLAC__INTEGER_ONLY_LIBRARY
@@ -3835,12 +3837,11 @@ FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 s
 		decoder->private_->unparseable_frame_count = 0;
 		if(!FLAC__stream_decoder_process_single(decoder) || decoder->protected_->state == FLAC__STREAM_DECODER_ABORTED || 0 == decoder->private_->samples_decoded) {
 			/* No frame could be decoded */
-			if(decoder->protected_->state != FLAC__STREAM_DECODER_ABORTED && decoder->private_->eof_callback(decoder, decoder->private_->client_data) && !seek_from_lower_bound){
-				/* decoder has hit end of stream while processing corrupt
-				 * frame. To remedy this, try decoding a frame at the lower
-				 * bound so the seek after that hopefully ends up somewhere
-				 * else */
-				seek_from_lower_bound = true;
+			if(decoder->protected_->state != FLAC__STREAM_DECODER_ABORTED && decoder->private_->eof_callback(decoder, decoder->private_->client_data) && pos > (FLAC__int64)lower_bound) {
+				/* no frame starts at or after pos, so the target's frame starts before it */
+				upper_bound = (FLAC__uint64)pos;
+				approx_bytes_per_frame = 0;
+				bisect_next = (upper_bound - lower_bound) * 2 > span;
 				continue;
 			}
 			else {
@@ -3849,7 +3850,6 @@ FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 s
 				return false;
 			}
 		}
-		seek_from_lower_bound = false;
 
 		/* our write callback will change the state when it gets to the target frame */
 		/* actually, we could have got_a_frame if our decoder is at FLAC__STREAM_DECODER_END_OF_STREAM so we need to check for that also */
@@ -3859,19 +3859,6 @@ FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 s
 		FLAC__ASSERT(decoder->private_->last_frame.header.number_type == FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER);
 		this_frame_sample = decoder->private_->last_frame.header.number.sample_number;
 
-		if(this_frame_sample + decoder->private_->last_frame.header.blocksize >= upper_bound_sample && !first_seek) {
-			if (pos == (FLAC__int64)lower_bound) {
-				/* can't move back any more than the first frame, something is fatally wrong */
-				decoder->protected_->state = FLAC__STREAM_DECODER_SEEK_ERROR;
-				return false;
-			}
-			/* our last move backwards wasn't big enough, try again */
-			approx_bytes_per_frame = approx_bytes_per_frame? approx_bytes_per_frame * 2 : 16;
-			continue;
-		}
-		/* allow one seek over upper bound, so we can get a correct upper_bound_sample for streams with unknown total_samples */
-		first_seek = false;
-
 		/* make sure we are not seeking in corrupted stream */
 		if (this_frame_sample < lower_bound_sample) {
 			decoder->protected_->state = FLAC__STREAM_DECODER_SEEK_ERROR;
@@ -3880,13 +3867,15 @@ FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 s
 
 		/* we need to narrow the search */
 		if(target_sample < this_frame_sample) {
-			upper_bound_sample = this_frame_sample + decoder->private_->last_frame.header.blocksize;
-/*@@@@@@ what will decode position be if at end of stream? */
-			if(!FLAC__stream_decoder_get_decode_position(decoder, &upper_bound)) {
+			if (pos == (FLAC__int64)lower_bound) {
+				/* the frame at the lower bound starts after the target, something is fatally wrong */
 				decoder->protected_->state = FLAC__STREAM_DECODER_SEEK_ERROR;
 				return false;
 			}
-			approx_bytes_per_frame = (uint32_t)(2 * (upper_bound - pos) / 3 + 16);
+			/* the first frame at or after pos starts after the target, so the target's frame starts before pos */
+			upper_bound = (FLAC__uint64)pos;
+			upper_bound_sample = this_frame_sample;
+			approx_bytes_per_frame = 0;
 		}
 		else { /* target_sample >= this_frame_sample + this frame's blocksize */
 			lower_bound_sample = this_frame_sample + decoder->private_->last_frame.header.blocksize;
@@ -3896,6 +3885,7 @@ FLAC__bool seek_to_absolute_sample_(FLAC__StreamDecoder *decoder, FLAC__uint64 s
 			}
 			approx_bytes_per_frame = (uint32_t)(2 * (lower_bound - pos) / 3 + 16);
 		}
+		bisect_next = (upper_bound - lower_bound) * 2 > span;
 	}
 
 	return true;
