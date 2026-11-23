@@ -85,9 +85,6 @@ struct AudioThumbnail::MinMaxValue
                      std::abs ((int) values[1]));
     }
 
-    inline void read (InputStream& input)      { input.read (values, 2); }
-    inline void write (OutputStream& output)   { output.write (values, 2); }
-
 private:
     int8 values[2];
 };
@@ -172,6 +169,7 @@ public:
     }
 
     enum { timeBeforeDeletingReader = 3000 };
+    static constexpr double sliceMilliseconds = 10.0;
 
     void initialise (int64 samplesFinished)
     {
@@ -241,19 +239,29 @@ public:
             return -1;
         }
 
+        // Reads blocks for up to a slice's worth of time, so the thread's pause between rounds is
+        // paid once per slice rather than once per block.
+        const auto sliceEnd = Time::getMillisecondCounterHiRes() + sliceMilliseconds;
         bool justFinished = false;
 
+        for (;;)
         {
-            const ScopedLock sl (readerLock);
-            createReader();
-
-            if (reader != nullptr)
             {
-                if (! readNextBlock())
-                    return 0;
+                const ScopedLock sl (readerLock);
+                createReader();
 
-                justFinished = true;
+                if (reader == nullptr)
+                    break;
+
+                if (readNextBlock())
+                {
+                    justFinished = true;
+                    break;
+                }
             }
+
+            if (Time::getMillisecondCounterHiRes() >= sliceEnd)
+                return 0;
         }
 
         if (justFinished)
@@ -284,6 +292,11 @@ private:
     CriticalSection readerLock;
     std::atomic<uint32> lastReaderUseTime { 0 };
 
+    // Storage for one block, kept between blocks so that building allocates once.
+    AudioBuffer<float> blockSamples;
+    std::vector<MinMaxValue> blockLevels;
+    std::vector<MinMaxValue*> blockLevelPointers;
+
     void createReader()
     {
         if (reader == nullptr && source != nullptr)
@@ -306,27 +319,31 @@ private:
                 auto firstThumbIndex = sampleToThumbSample (startSample);
                 auto lastThumbIndex  = sampleToThumbSample (startSample + numToDo);
                 auto numThumbSamps = lastThumbIndex - firstThumbIndex;
+                const auto sampsPerThumbSample = owner.samplesPerThumbSample;
+                const auto numSamplesToRead = numThumbSamps * sampsPerThumbSample;
 
-                HeapBlock<MinMaxValue> levelData ((unsigned int) numThumbSamps * numChannels);
-                HeapBlock<MinMaxValue*> levels (numChannels);
+                // The block is read with one call, and each point's extent taken from it.
+                blockSamples.setSize ((int) numChannels, numSamplesToRead, false, false, true);
+                blockLevels.resize ((size_t) numThumbSamps * numChannels);
+                blockLevelPointers.resize (numChannels);
 
-                for (int i = 0; i < (int) numChannels; ++i)
-                    levels[i] = levelData + i * numThumbSamps;
+                reader->read (blockSamples.getArrayOfWritePointers(), (int) numChannels,
+                              (int64) firstThumbIndex * sampsPerThumbSample, numSamplesToRead);
 
-                HeapBlock<Range<float>> levelsRead (numChannels);
-
-                for (int i = 0; i < numThumbSamps; ++i)
+                for (int j = 0; j < (int) numChannels; ++j)
                 {
-                    reader->readMaxLevels ((firstThumbIndex + i) * owner.samplesPerThumbSample,
-                                           owner.samplesPerThumbSample, levelsRead, (int) numChannels);
+                    const auto* samples = blockSamples.getReadPointer (j);
+                    auto* levels = blockLevels.data() + (size_t) j * (size_t) numThumbSamps;
+                    blockLevelPointers[(size_t) j] = levels;
 
-                    for (int j = 0; j < (int) numChannels; ++j)
-                        levels[j][i].setFloat (levelsRead[j]);
+                    for (int i = 0; i < numThumbSamps; ++i)
+                        levels[i].setFloat (FloatVectorOperations::findMinAndMax (samples + i * sampsPerThumbSample,
+                                                                                  sampsPerThumbSample));
                 }
 
                 {
                     const ScopedUnlock su (readerLock);
-                    owner.setLevels (levels, firstThumbIndex, (int) numChannels, numThumbSamps);
+                    owner.setLevels (blockLevelPointers.data(), firstThumbIndex, (int) numChannels, numThumbSamps);
                 }
 
                 numSamplesFinished += numToDo;
@@ -430,7 +447,10 @@ private:
         auto extraNeeded = thumbSamples - data.size();
 
         if (extraNeeded > 0)
+        {
+            data.ensureStorageAllocated (thumbSamples);
             data.insertMultiple (-1, MinMaxValue(), extraNeeded);
+        }
     }
 };
 
@@ -679,32 +699,73 @@ bool AudioThumbnail::loadFrom (InputStream& rawInput)
 
     createChannels (numThumbnailSamples);
 
-    for (int i = 0; i < numThumbnailSamples; ++i)
-        for (int chan = 0; chan < numChannels; ++chan)
-            channels.getUnchecked (chan)->getData (i)->read (input);
+    if (numThumbnailSamples > 0 && numChannels > 0)
+    {
+        // The points are stored interleaved by channel, a minimum and a maximum byte each, and are
+        // read in one block.
+        const auto numValues = (size_t) numThumbnailSamples * (size_t) numChannels;
+        HeapBlock<int8> values (numValues * 2, true);
+        input.read (values, (int) (numValues * 2));
+
+        const auto* value = values.get();
+
+        for (int i = 0; i < numThumbnailSamples; ++i)
+        {
+            for (int chan = 0; chan < numChannels; ++chan)
+            {
+                channels.getUnchecked (chan)->getData (i)->set (value[0], value[1]);
+                value += 2;
+            }
+        }
+    }
 
     return true;
 }
 
 void AudioThumbnail::saveTo (OutputStream& output) const
 {
-    const ScopedLock sl (lock);
+    // The points are copied under the lock and written outside it, in one block.
+    int32 savedSamplesPerThumbSample = 0, savedNumChannels = 0, numThumbnailSamples = 0;
+    int64 savedTotalSamples = 0, savedNumSamplesFinished = 0;
+    double savedSampleRate = 0;
+    HeapBlock<int8> values;
+    size_t numValues = 0;
 
-    const int numThumbnailSamples = channels.size() == 0 ? 0 : channels.getUnchecked (0)->getSize();
+    {
+        const ScopedLock sl (lock);
+
+        savedSamplesPerThumbSample = samplesPerThumbSample;
+        savedTotalSamples = totalSamples;
+        savedNumSamplesFinished = numSamplesFinished;
+        numThumbnailSamples = channels.size() == 0 ? 0 : channels.getUnchecked (0)->getSize();
+        savedNumChannels = numChannels;
+        savedSampleRate = sampleRate;
+
+        numValues = (size_t) numThumbnailSamples * (size_t) jmax (0, numChannels);
+        values.malloc (numValues * 2);
+        auto* value = values.get();
+
+        for (int i = 0; i < numThumbnailSamples; ++i)
+        {
+            for (int chan = 0; chan < numChannels; ++chan)
+            {
+                const auto* point = channels.getUnchecked (chan)->getData (i);
+                *value++ = point->getMinValue();
+                *value++ = point->getMaxValue();
+            }
+        }
+    }
 
     output.write ("jatm", 4);
-    output.writeInt (samplesPerThumbSample);
-    output.writeInt64 (totalSamples);
-    output.writeInt64 (numSamplesFinished);
+    output.writeInt (savedSamplesPerThumbSample);
+    output.writeInt64 (savedTotalSamples);
+    output.writeInt64 (savedNumSamplesFinished);
     output.writeInt (numThumbnailSamples);
-    output.writeInt (numChannels);
-    output.writeInt ((int) sampleRate);
+    output.writeInt (savedNumChannels);
+    output.writeInt ((int) savedSampleRate);
     output.writeInt64 (0);
     output.writeInt64 (0);
-
-    for (int i = 0; i < numThumbnailSamples; ++i)
-        for (int chan = 0; chan < numChannels; ++chan)
-            channels.getUnchecked (chan)->getData (i)->write (output);
+    output.write (values, numValues * 2);
 }
 
 //==============================================================================
