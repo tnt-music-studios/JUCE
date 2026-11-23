@@ -253,6 +253,9 @@ private:
 };
 
 //==============================================================================
+// Reads a thumbnail's source on the cache's thread: it builds the stored points, then fills the
+// finer points its close views ask for. Two close views drawing one thumbnail would re-post each
+// other's windows forever; Rock Buddy draws each thumbnail once.
 class AudioThumbnail::LevelDataSource final : public TimeSliceClient
 {
 public:
@@ -293,6 +296,15 @@ public:
         int samplesPerPoint = 0;
     };
 
+    // Points a view draws: one ThumbData a channel at samplesPerPoint, whose first point is the
+    // source's point firstPoint.
+    struct Points
+    {
+        const OwnedArray<ThumbData>* channels;
+        int samplesPerPoint;
+        int firstPoint;
+    };
+
     void initialise (int64 samplesFinished)
     {
         const ScopedLock sl (readerLock);
@@ -323,11 +335,14 @@ public:
             && jmin (lengthInSamples, to) <= span.end;
     }
 
-    // The filled detail when it holds [from, to) at samplesPerPoint, or null. Its first point is
-    // filled.start / samplesPerPoint. The caller holds owner.lock.
-    const OwnedArray<ThumbData>* detailFor (int64 from, int64 to, int samplesPerPoint) const noexcept
+    // The filled detail when it holds [from, to) at samplesPerPoint, or nothing. The caller holds
+    // owner.lock.
+    std::optional<Points> detailFor (int64 from, int64 to, int samplesPerPoint) const noexcept
     {
-        return covers (filled, from, to, samplesPerPoint) ? &detail : nullptr;
+        if (! covers (filled, from, to, samplesPerPoint))
+            return {};
+
+        return Points { &detail, samplesPerPoint, (int) (filled.start / samplesPerPoint) };
     }
 
     // Asks the cache's thread for detail around [from, to): the range and one span of it each side,
@@ -390,6 +405,13 @@ public:
                 }
             }
 
+            {
+                const ScopedLock sl (owner.lock);
+
+                if (stopping)
+                    return idleMilliseconds;
+            }
+
             if (Time::getMillisecondCounterHiRes() >= sliceEnd)
                 return 0;
         }
@@ -415,9 +437,6 @@ public:
     unsigned int numChannels = 0;
     int64 hashCode = 0;
 
-    // The span the detail holds. Guarded by owner.lock.
-    DetailSpan filled;
-
 private:
     AudioThumbnail& owner;
     std::unique_ptr<InputSource> source;
@@ -429,16 +448,18 @@ private:
     AudioBuffer<float> blockSamples;
 
     // The detail state, guarded by owner.lock: the window a paint last asked for, whether the
-    // thread has yet to take it, one ThumbData a channel whose point i covers
-    // [filled.start + i * filled.samplesPerPoint, + samplesPerPoint), and whether the source is
-    // being destroyed.
+    // thread has yet to take it, the span the detail holds, one ThumbData a channel whose point i
+    // covers [filled.start + i * filled.samplesPerPoint, + samplesPerPoint), and whether the source
+    // is being destroyed.
     DetailSpan wanted;
     bool detailPending = false;
+    DetailSpan filled;
     OwnedArray<ThumbData> detail;
     bool stopping = false;
 
-    // Fills the pending window, if there is one, in chunks, abandoning it between chunks when the
-    // source is being destroyed or a newer window is asked for. Returns whether a window was taken.
+    // Fills the pending window, if there is one, in chunks. At every chunk boundary, the first
+    // included, the fill is abandoned when the source is being destroyed or a newer window is
+    // asked for. Returns whether a window was taken.
     bool fillDetail();
 
     void createReader()
@@ -577,9 +598,7 @@ private:
 
         // A view finer than the stored points draws the detail the cache's thread filled around it,
         // or the stored points until there is some, and asks for detail around itself.
-        const OwnedArray<ThumbData>* points = &chans;
-        int samplesPerPoint = sampsPerThumbSample;
-        int firstPoint = 0;
+        LevelDataSource::Points points { &chans, sampsPerThumbSample, 0 };
 
         if (timePerPixel * rate <= sampsPerThumbSample && levelData != nullptr)
         {
@@ -587,32 +606,28 @@ private:
             const auto to = roundToInt (endTime * rate);
             const auto detailSamplesPerPoint = nextPowerOfTwo (jmax (1, (int) (timePerPixel * rate / 4.0)) + 1) / 2;
 
-            if (auto* detail = levelData->detailFor (from, to, detailSamplesPerPoint))
-            {
-                points = detail;
-                samplesPerPoint = detailSamplesPerPoint;
-                firstPoint = (int) (levelData->filled.start / detailSamplesPerPoint);
-            }
+            if (const auto detail = levelData->detailFor (from, to, detailSamplesPerPoint))
+                points = *detail;
 
             levelData->want (from, to, detailSamplesPerPoint);
         }
 
-        fillFromPoints (*points, samplesPerPoint, firstPoint, rate);
+        fillFromPoints (points, rate);
 
         return true;
     }
 
-    // Fills each column from the points at samplesPerPoint whose first is the source's point
-    // firstPoint, a column taking every point its time range touches.
-    void fillFromPoints (const OwnedArray<ThumbData>& points, int samplesPerPoint, int firstPoint, double rate)
+    // Fills each column from the points, a column taking every point its time range touches.
+    void fillFromPoints (const LevelDataSource::Points& points, double rate)
     {
-        jassert (points.size() == numChannelsCached);
+        jassert (points.channels->size() == numChannelsCached);
 
-        const auto timeToPointFactor = rate / (double) samplesPerPoint;
+        const auto timeToPointFactor = rate / (double) points.samplesPerPoint;
+        const auto firstPoint = points.firstPoint;
 
         for (int channelNum = 0; channelNum < numChannelsCached; ++channelNum)
         {
-            const ThumbData* channelData = points.getUnchecked (channelNum);
+            const ThumbData* channelData = points.channels->getUnchecked (channelNum);
             MinMaxValue* cacheData = getData (channelNum, 0);
 
             auto startTime = cachedStart;
@@ -656,7 +671,7 @@ bool AudioThumbnail::LevelDataSource::fillDetail()
     {
         const ScopedLock sl (owner.lock);
 
-        if (! detailPending)
+        if (stopping || ! detailPending)
             return false;
 
         span = wanted;
@@ -670,8 +685,23 @@ bool AudioThumbnail::LevelDataSource::fillDetail()
     for (unsigned int chan = 0; chan < numChannels; ++chan)
         points.add (new ThumbData (numPoints));
 
-    for (auto chunkStart = span.start; chunkStart < span.end; chunkStart += detailChunkSamples)
+    for (auto chunkStart = span.start;; chunkStart += detailChunkSamples)
     {
+        {
+            const ScopedLock sl (owner.lock);
+
+            if (stopping || detailPending)
+                return true;
+
+            if (chunkStart >= span.end)
+            {
+                filled = span;
+                detail.swapWith (points);
+                owner.window->invalidate();
+                break;
+            }
+        }
+
         const auto numSamples = (int) jmin ((int64) detailChunkSamples, span.end - chunkStart);
 
         {
@@ -691,22 +721,6 @@ bool AudioThumbnail::LevelDataSource::fillDetail()
         for (int chan = 0; chan < points.size(); ++chan)
             MinMaxValue::fromSamples (blockSamples.getReadPointer (chan), numSamples, samplesPerPoint,
                                       points.getUnchecked (chan)->getData (firstPoint));
-
-        const ScopedLock sl (owner.lock);
-
-        if (stopping || detailPending)
-            return true;
-    }
-
-    {
-        const ScopedLock sl (owner.lock);
-
-        if (stopping)
-            return true;
-
-        filled = span;
-        detail.swapWith (points);
-        owner.window->invalidate();
     }
 
     owner.sendChangeMessage();
@@ -773,39 +787,47 @@ bool AudioThumbnail::loadFrom (InputStream& rawInput)
     if (input.readByte() != 'j' || input.readByte() != 'a' || input.readByte() != 't' || input.readByte() != 'm')
         return false;
 
+    // The header and the points are read before anything is committed, so a file cut short leaves
+    // the thumbnail cleared.
+    const int32 newSamplesPerThumbSample = input.readInt();
+    const int64 newTotalSamples = input.readInt64();       // Total number of source samples.
+    const int64 newNumSamplesFinished = input.readInt64(); // Number of valid source samples that have been read into the thumbnail.
+    const int32 numThumbnailSamples = input.readInt();     // Number of samples in the thumbnail data.
+    const int32 newNumChannels = input.readInt();          // Number of audio channels.
+    const int32 newSampleRate = input.readInt();           // Source sample rate.
+    input.skipNextBytes (16);                              // (reserved)
+
+    // The points are stored interleaved by channel, a minimum and a maximum byte each, and are read
+    // in one block.
+    const auto numValues = numThumbnailSamples > 0 && newNumChannels > 0
+                               ? (size_t) numThumbnailSamples * (size_t) newNumChannels
+                               : (size_t) 0;
+    const auto numBytes = (int) (numValues * 2);
+    HeapBlock<int8> values (numBytes);
+    const auto complete = input.read (values, numBytes) == numBytes;
+
     const ScopedLock sl (lock);
     clearChannelData();
 
-    samplesPerThumbSample = input.readInt();
-    totalSamples = input.readInt64();             // Total number of source samples.
-    numSamplesFinished = input.readInt64();       // Number of valid source samples that have been read into the thumbnail.
-    int32 numThumbnailSamples = input.readInt();  // Number of samples in the thumbnail data.
-    numChannels = input.readInt();                // Number of audio channels.
-    sampleRate = input.readInt();                 // Source sample rate.
-    input.skipNextBytes (16);                     // (reserved)
+    if (! complete)
+        return false;
+
+    samplesPerThumbSample = newSamplesPerThumbSample;
+    totalSamples = newTotalSamples;
+    numSamplesFinished = newNumSamplesFinished;
+    numChannels = newNumChannels;
+    sampleRate = newSampleRate;
 
     createChannels (numThumbnailSamples);
 
-    if (numThumbnailSamples > 0 && numChannels > 0)
+    const auto* value = values.get();
+
+    for (int i = 0; i < numThumbnailSamples; ++i)
     {
-        // The points are stored interleaved by channel, a minimum and a maximum byte each, and are
-        // read in one block.
-        const auto numValues = (size_t) numThumbnailSamples * (size_t) numChannels;
-        const auto numBytes = (int) (numValues * 2);
-        HeapBlock<int8> values (numBytes);
-
-        if (input.read (values, numBytes) != numBytes)
-            return false;
-
-        const auto* value = values.get();
-
-        for (int i = 0; i < numThumbnailSamples; ++i)
+        for (int chan = 0; chan < numChannels; ++chan)
         {
-            for (int chan = 0; chan < numChannels; ++chan)
-            {
-                channels.getUnchecked (chan)->getData (i)->set (value[0], value[1]);
-                value += 2;
-            }
+            channels.getUnchecked (chan)->getData (i)->set (value[0], value[1]);
+            value += 2;
         }
     }
 
@@ -868,7 +890,7 @@ bool AudioThumbnail::setDataSource (LevelDataSource* newSource)
         source->lengthInSamples = totalSamples;
         source->sampleRate = sampleRate;
         source->numChannels = (unsigned int) numChannels;
-        source->numSamplesFinished = numSamplesFinished;
+        source->numSamplesFinished = source->lengthInSamples;
 
         return wasSuccessful();
     }
