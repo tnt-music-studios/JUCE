@@ -520,6 +520,20 @@ Result ZipFile::uncompressEntry (int index, const File& targetDirectory, Overwri
 
 
 //==============================================================================
+// Passes writes through and keeps a compressor's closing flush away from the target, where it
+// would be a flush to the disk for every entry.
+struct UnflushedOutputStream final : public OutputStream
+{
+    explicit UnflushedOutputStream (OutputStream& t) : target (t) {}
+
+    void flush() override                               {}
+    bool setPosition (int64 newPosition) override       { return target.setPosition (newPosition); }
+    int64 getPosition() override                        { return target.getPosition(); }
+    bool write (const void* data, size_t size) override { return target.write (data, size); }
+
+    OutputStream& target;
+};
+
 struct ZipFile::Builder::Item
 {
     Item (const File& f,
@@ -538,7 +552,16 @@ struct ZipFile::Builder::Item
 
     bool writeData (OutputStream& target, const int64 overallStartPosition)
     {
-        MemoryOutputStream compressedData ((size_t) file.getSize());
+        // The header is written before its sizes and checksum are known, the data follows
+        // straight from the source, and the header is then written again with them in
+        const auto headerPosition = target.getPosition();
+        headerStart = headerPosition - overallStartPosition;
+
+        target.writeInt (0x04034b50);
+        writeFlagsAndSizes (target);
+        target << storedPathname;
+
+        const auto dataPosition = target.getPosition();
 
         if (symbolicLink)
         {
@@ -547,30 +570,32 @@ struct ZipFile::Builder::Item
             uncompressedSize = relativePath.length();
 
             checksum = crc32 (0, (uint8_t*) relativePath.toRawUTF8(), (unsigned int) uncompressedSize);
-            compressedData << relativePath;
+            target << relativePath;
         }
         else if (compressionLevel > 0)
         {
-            GZIPCompressorOutputStream compressor (compressedData, compressionLevel,
+            UnflushedOutputStream unflushed (target);
+            GZIPCompressorOutputStream compressor (unflushed, compressionLevel,
                                                    GZIPCompressorOutputStream::windowBitsRaw);
             if (! writeSource (compressor))
                 return false;
         }
         else
         {
-            if (! writeSource (compressedData))
+            if (! writeSource (target))
                 return false;
         }
 
-        compressedSize = (int64) compressedData.getDataSize();
-        headerStart = target.getPosition() - overallStartPosition;
+        const auto endPosition = target.getPosition();
+        compressedSize = endPosition - dataPosition;
+
+        if (! target.setPosition (headerPosition))
+            return false;
 
         target.writeInt (0x04034b50);
         writeFlagsAndSizes (target);
-        target << storedPathname
-               << compressedData;
 
-        return true;
+        return target.setPosition (endPosition);
     }
 
     bool writeDirectoryEntry (OutputStream& target)

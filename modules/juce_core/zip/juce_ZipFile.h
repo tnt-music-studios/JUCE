@@ -271,6 +271,9 @@ public:
         /** Generates the zip file, writing it to the specified stream.
             If the progress parameter is non-null, it will be updated with an approximate
             progress status between 0 and 1.0
+
+            Each entry is written straight from its source, so the target must be able to seek: its
+            header is completed after its data. A target that cannot seek makes this return false.
         */
         bool writeToStream (OutputStream& target, double* progress) const;
 
