@@ -292,10 +292,8 @@ private:
     CriticalSection readerLock;
     std::atomic<uint32> lastReaderUseTime { 0 };
 
-    // Storage for one block, kept between blocks so that building allocates once.
+    // Storage for one block, kept between blocks so that reading allocates once.
     AudioBuffer<float> blockSamples;
-    std::vector<MinMaxValue> blockLevels;
-    std::vector<MinMaxValue*> blockLevelPointers;
 
     void createReader()
     {
@@ -319,31 +317,16 @@ private:
                 auto firstThumbIndex = sampleToThumbSample (startSample);
                 auto lastThumbIndex  = sampleToThumbSample (startSample + numToDo);
                 auto numThumbSamps = lastThumbIndex - firstThumbIndex;
-                const auto sampsPerThumbSample = owner.samplesPerThumbSample;
-                const auto numSamplesToRead = numThumbSamps * sampsPerThumbSample;
+                const auto blockStart = (int64) firstThumbIndex * owner.samplesPerThumbSample;
+                const auto numSamplesToRead = numThumbSamps * owner.samplesPerThumbSample;
 
-                // The block is read with one call, and each point's extent taken from it.
+                // The block is read with one call and added as a recording's block is.
                 blockSamples.setSize ((int) numChannels, numSamplesToRead, false, false, true);
-                blockLevels.resize ((size_t) numThumbSamps * numChannels);
-                blockLevelPointers.resize (numChannels);
-
-                reader->read (blockSamples.getArrayOfWritePointers(), (int) numChannels,
-                              (int64) firstThumbIndex * sampsPerThumbSample, numSamplesToRead);
-
-                for (int j = 0; j < (int) numChannels; ++j)
-                {
-                    const auto* samples = blockSamples.getReadPointer (j);
-                    auto* levels = blockLevels.data() + (size_t) j * (size_t) numThumbSamps;
-                    blockLevelPointers[(size_t) j] = levels;
-
-                    for (int i = 0; i < numThumbSamps; ++i)
-                        levels[i].setFloat (FloatVectorOperations::findMinAndMax (samples + i * sampsPerThumbSample,
-                                                                                  sampsPerThumbSample));
-                }
+                reader->read (blockSamples.getArrayOfWritePointers(), (int) numChannels, blockStart, numSamplesToRead);
 
                 {
                     const ScopedUnlock su (readerLock);
-                    owner.setLevels (blockLevelPointers.data(), firstThumbIndex, (int) numChannels, numThumbSamps);
+                    owner.addBlock (blockStart, blockSamples, 0, numSamplesToRead);
                 }
 
                 numSamplesFinished += numToDo;
@@ -447,10 +430,7 @@ private:
         auto extraNeeded = thumbSamples - data.size();
 
         if (extraNeeded > 0)
-        {
-            data.ensureStorageAllocated (thumbSamples);
             data.insertMultiple (-1, MinMaxValue(), extraNeeded);
-        }
     }
 };
 
@@ -704,8 +684,11 @@ bool AudioThumbnail::loadFrom (InputStream& rawInput)
         // The points are stored interleaved by channel, a minimum and a maximum byte each, and are
         // read in one block.
         const auto numValues = (size_t) numThumbnailSamples * (size_t) numChannels;
-        HeapBlock<int8> values (numValues * 2, true);
-        input.read (values, (int) (numValues * 2));
+        const auto numBytes = (int) (numValues * 2);
+        HeapBlock<int8> values (numBytes);
+
+        if (input.read (values, numBytes) != numBytes)
+            return false;
 
         const auto* value = values.get();
 
@@ -724,22 +707,25 @@ bool AudioThumbnail::loadFrom (InputStream& rawInput)
 
 void AudioThumbnail::saveTo (OutputStream& output) const
 {
-    // The points are copied under the lock and written outside it, in one block.
-    int32 savedSamplesPerThumbSample = 0, savedNumChannels = 0, numThumbnailSamples = 0;
-    int64 savedTotalSamples = 0, savedNumSamplesFinished = 0;
-    double savedSampleRate = 0;
+    // The header and the points are copied under the lock and written outside it, in two writes.
+    MemoryOutputStream header;
     HeapBlock<int8> values;
     size_t numValues = 0;
 
     {
         const ScopedLock sl (lock);
 
-        savedSamplesPerThumbSample = samplesPerThumbSample;
-        savedTotalSamples = totalSamples;
-        savedNumSamplesFinished = numSamplesFinished;
-        numThumbnailSamples = channels.size() == 0 ? 0 : channels.getUnchecked (0)->getSize();
-        savedNumChannels = numChannels;
-        savedSampleRate = sampleRate;
+        const int numThumbnailSamples = channels.size() == 0 ? 0 : channels.getUnchecked (0)->getSize();
+
+        header.write ("jatm", 4);
+        header.writeInt (samplesPerThumbSample);
+        header.writeInt64 (totalSamples);
+        header.writeInt64 (numSamplesFinished);
+        header.writeInt (numThumbnailSamples);
+        header.writeInt (numChannels);
+        header.writeInt ((int) sampleRate);
+        header.writeInt64 (0);
+        header.writeInt64 (0);
 
         numValues = (size_t) numThumbnailSamples * (size_t) jmax (0, numChannels);
         values.malloc (numValues * 2);
@@ -756,15 +742,7 @@ void AudioThumbnail::saveTo (OutputStream& output) const
         }
     }
 
-    output.write ("jatm", 4);
-    output.writeInt (savedSamplesPerThumbSample);
-    output.writeInt64 (savedTotalSamples);
-    output.writeInt64 (savedNumSamplesFinished);
-    output.writeInt (numThumbnailSamples);
-    output.writeInt (savedNumChannels);
-    output.writeInt ((int) savedSampleRate);
-    output.writeInt64 (0);
-    output.writeInt64 (0);
+    output.write (header.getData(), header.getDataSize());
     output.write (values, numValues * 2);
 }
 
