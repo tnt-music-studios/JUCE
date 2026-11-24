@@ -553,12 +553,11 @@ struct ZipFile::Builder::Item
     bool writeData (OutputStream& target, const int64 overallStartPosition)
     {
         // The header is written before its sizes and checksum are known, the data follows
-        // straight from the source, and the header is then written again with them in
+        // straight from the source, and the header is then written again with them in.
         const auto headerPosition = target.getPosition();
         headerStart = headerPosition - overallStartPosition;
 
-        target.writeInt (0x04034b50);
-        writeFlagsAndSizes (target);
+        writeLocalHeader (target);
         target << storedPathname;
 
         const auto dataPosition = target.getPosition();
@@ -592,8 +591,7 @@ struct ZipFile::Builder::Item
         if (! target.setPosition (headerPosition))
             return false;
 
-        target.writeInt (0x04034b50);
-        writeFlagsAndSizes (target);
+        writeLocalHeader (target);
 
         return target.setPosition (endPosition);
     }
@@ -622,6 +620,13 @@ private:
     int compressionLevel = 0;
     unsigned long checksum = 0;
     bool symbolicLink = false;
+
+    // The local header's fixed part, which ends where its name begins.
+    void writeLocalHeader (OutputStream& target) const
+    {
+        target.writeInt (0x04034b50);
+        writeFlagsAndSizes (target);
+    }
 
     static void writeTimeAndDate (OutputStream& target, Time t)
     {
