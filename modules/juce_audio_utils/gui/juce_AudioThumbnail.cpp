@@ -326,33 +326,34 @@ public:
         }
     }
 
-    // Whether the span holds the range [from, to), clipped to the source, at samplesPerPoint. The
-    // caller holds owner.lock.
-    bool covers (const DetailSpan& span, int64 from, int64 to, int samplesPerPoint) const noexcept
+    // Whether the span holds the range [from, to), clipped to the source. The caller holds
+    // owner.lock.
+    bool covers (const DetailSpan& span, int64 from, int64 to) const noexcept
     {
-        return span.samplesPerPoint == samplesPerPoint
-            && span.start <= jmax ((int64) 0, from)
+        return span.start <= jmax ((int64) 0, from)
             && jmin (lengthInSamples, to) <= span.end;
     }
 
-    // The filled detail when it holds [from, to) at samplesPerPoint, or nothing. The caller holds
-    // owner.lock.
-    std::optional<Points> detailFor (int64 from, int64 to, int samplesPerPoint) const noexcept
+    // The filled detail when it holds [from, to), at whatever resolution it was filled, or nothing:
+    // a view that has just zoomed draws the detail around the view it left until its own is filled.
+    // The caller holds owner.lock.
+    std::optional<Points> detailFor (int64 from, int64 to) const noexcept
     {
-        if (! covers (filled, from, to, samplesPerPoint))
+        if (filled.samplesPerPoint <= 0 || ! covers (filled, from, to))
             return {};
 
-        return Points { &detail, samplesPerPoint, (int) (filled.start / samplesPerPoint) };
+        return Points { &detail, filled.samplesPerPoint, (int) (filled.start / filled.samplesPerPoint) };
     }
 
-    // Asks the cache's thread for detail around [from, to): the range and one span of it each side,
-    // unless the window last asked for holds the range and half a span each side. Only the latest
-    // window asked for is filled. The caller holds owner.lock.
+    // Asks the cache's thread for detail around [from, to) at samplesPerPoint: the range and one
+    // span of it each side, unless the window last asked for is at that resolution and holds the
+    // range and half a span each side. Only the latest window asked for is filled. The caller holds
+    // owner.lock.
     void want (int64 from, int64 to, int samplesPerPoint)
     {
         const auto span = to - from;
 
-        if (covers (wanted, from - span / 2, to + span / 2, samplesPerPoint))
+        if (wanted.samplesPerPoint == samplesPerPoint && covers (wanted, from - span / 2, to + span / 2))
             return;
 
         wanted = { (jmax ((int64) 0, from - span) / samplesPerPoint) * samplesPerPoint,
@@ -596,8 +597,8 @@ private:
 
         ensureSize (numSamples);
 
-        // A view finer than the stored points draws the detail the cache's thread filled around it,
-        // or the stored points until there is some, and asks for detail around itself.
+        // A view finer than the stored points draws any detail the cache's thread filled that covers
+        // it, or the stored points until there is some, and asks for detail around itself.
         LevelDataSource::Points points { &chans, sampsPerThumbSample, 0 };
 
         if (timePerPixel * rate <= sampsPerThumbSample && levelData != nullptr)
@@ -606,7 +607,7 @@ private:
             const auto to = roundToInt (endTime * rate);
             const auto detailSamplesPerPoint = nextPowerOfTwo (jmax (1, (int) (timePerPixel * rate / 4.0)) + 1) / 2;
 
-            if (const auto detail = levelData->detailFor (from, to, detailSamplesPerPoint))
+            if (const auto detail = levelData->detailFor (from, to))
                 points = *detail;
 
             levelData->want (from, to, detailSamplesPerPoint);
