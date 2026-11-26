@@ -5326,7 +5326,7 @@ public:
         if (transparent != direct2DContext->supportsTransparency())
         {
             direct2DContext.reset();
-            direct2DContext = getContextForPeer (peer);
+            direct2DContext = getContextForPeer (peer, [this] { paintWaitingFrame(); });
         }
 
         if (direct2DContext->supportsTransparency())
@@ -5340,7 +5340,8 @@ public:
         for (const auto& rect : updateRegion.getRects())
             direct2DContext->addDeferredRepaint (D2DUtilities::toRectangle (rect));
 
-        schedulePaintOnVblank = true;
+        paintWanted = true;
+        paintIfDue();
     }
 
     void repaint (const Rectangle<int>& area) override
@@ -5359,8 +5360,8 @@ public:
 
     void onVBlank() override
     {
-        if (std::exchange (schedulePaintOnVblank, false))
-            handleDirect2DPaint();
+        frameDue = true;
+        paintIfDue();
     }
 
     void handleShowWindow() override
@@ -5370,6 +5371,19 @@ public:
     }
 
 private:
+    void paintIfDue()
+    {
+        if (paintWanted && std::exchange (frameDue, false))
+            handleDirect2DPaint();
+    }
+
+    // Called when the slot an attempt found taken has freed; that attempt already spent its vblank.
+    void paintWaitingFrame()
+    {
+        if (paintWanted)
+            handleDirect2DPaint();
+    }
+
     struct WrappedD2DHwndContextBase
     {
         virtual ~WrappedD2DHwndContextBase() = default;
@@ -5400,8 +5414,8 @@ private:
     class WrappedD2DHwndContext : public WrappedD2DHwndContextBase
     {
     public:
-        explicit WrappedD2DHwndContext (HWND hwnd)
-            : ctx (hwnd) {}
+        WrappedD2DHwndContext (HWND hwnd, std::function<void()> onFrameSlot)
+            : ctx (hwnd, std::move (onFrameSlot)) {}
 
         void addDeferredRepaint (Rectangle<int> area) override
         {
@@ -5697,17 +5711,16 @@ private:
         // Direct2DLowLevelGraphicsContext::endFrame calls ID2D1DeviceContext::EndDraw to finish painting
         // and then tells the swap chain to present the next swap chain back buffer.
 
-        schedulePaintOnVblank = std::invoke ([&]
+        if (auto* ctx = direct2DContext->startFrame ((float) peer.getPlatformScaleFactor()))
         {
-            if (auto* ctx = direct2DContext->startFrame ((float) peer.getPlatformScaleFactor()))
-            {
-                peer.handlePaint (*ctx);
-                direct2DContext->endFrame();
-                return false;
-            }
-
-            return true;
-        });
+            paintWanted = false;
+            peer.handlePaint (*ctx);
+            direct2DContext->endFrame();
+        }
+        else
+        {
+            paintWanted = true;
+        }
 
        #if JUCE_DIRECT2D_METRICS
         if (lastPaintStartTicks > 0)
@@ -5724,19 +5737,25 @@ private:
        #endif
     }
 
-    static std::unique_ptr<WrappedD2DHwndContextBase> getContextForPeer (HWNDComponentPeer& peer)
+    // onFrameSlot paints a frame that was waiting for the swap chain's frame slot; the transparent
+    // context presents through no swap chain, so it never needs one.
+    static std::unique_ptr<WrappedD2DHwndContextBase> getContextForPeer (HWNDComponentPeer& peer,
+                                                                         std::function<void()> onFrameSlot)
     {
         if (peer.getTransparencyKind() != HWNDComponentPeer::TransparencyKind::opaque)
             return std::make_unique<WrappedD2DHwndContextTransparent> (peer);
 
-        return std::make_unique<WrappedD2DHwndContext> (peer.getHWND());
+        return std::make_unique<WrappedD2DHwndContext> (peer.getHWND(), std::move (onFrameSlot));
     }
 
     HWNDComponentPeer& peer;
 
-    std::unique_ptr<WrappedD2DHwndContextBase> direct2DContext = getContextForPeer (peer);
+    std::unique_ptr<WrappedD2DHwndContextBase> direct2DContext = getContextForPeer (peer, [this] { paintWaitingFrame(); });
     UpdateRegion updateRegion;
-    bool schedulePaintOnVblank = false;
+    bool paintWanted = false;
+
+    // A vblank has passed since the last paint attempt; each vblank buys one attempt.
+    bool frameDue = false;
 
    #if JUCE_ETW_TRACELOGGING
     struct ETWEventProvider

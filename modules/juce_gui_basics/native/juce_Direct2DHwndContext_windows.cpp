@@ -38,12 +38,234 @@ namespace juce
 using WindowsScopedEvent = std::unique_ptr<std::remove_pointer_t<HANDLE>, FunctionPointerDestructor<CloseHandle>>;
 
 //==============================================================================
+/*  Owns a swap chain's frame latency waitable object, and decides whether the
+    next frame may be presented.
+
+    acquire() polls the waitable without blocking. When the poll misses, it
+    registers a one-shot thread-pool wait instead, whose callback calls wake
+    as soon as the signal arrives, so a frame that just missed its slot is
+    presented as soon as the slot frees rather than a whole vblank later.
+    Only one of the poll and the registered wait may wait at a time, because
+    a successful wait consumes the signal.
+*/
+class FrameLatencyWaitable
+{
+public:
+    FrameLatencyWaitable() = default;
+
+    FrameLatencyWaitable (HANDLE waitableToOwn, std::function<void()> wake)
+        : waitable (waitableToOwn),
+          state (std::make_unique<State> (std::move (wake)))
+    {
+    }
+
+    FrameLatencyWaitable (FrameLatencyWaitable&& other) noexcept
+        : waitable (std::move (other.waitable)),
+          registration (std::exchange (other.registration, nullptr)),
+          state (std::move (other.state)),
+          held (std::exchange (other.held, false))
+    {
+    }
+
+    FrameLatencyWaitable& operator= (FrameLatencyWaitable&& other) noexcept
+    {
+        if (this != &other)
+        {
+            // The pending wait must finish before its waitable is closed and its state freed
+            cancelWait();
+            waitable = std::move (other.waitable);
+            registration = std::exchange (other.registration, nullptr);
+            state = std::move (other.state);
+            held = std::exchange (other.held, false);
+        }
+
+        return *this;
+    }
+
+    ~FrameLatencyWaitable()
+    {
+        cancelWait();
+    }
+
+    /*  Message thread only. Returns true when a frame may be presented, holding
+        the slot until release(). On a miss, wake will be called once the slot
+        frees.
+    */
+    bool acquire()
+    {
+        if (held || waitable == nullptr)
+            return true;
+
+        if (registration != nullptr)
+        {
+            if (! state->acquired.exchange (false))
+                return false;
+
+            cancelWait();
+            held = true;
+            return true;
+        }
+
+        if (WaitForSingleObjectEx (waitable.get(), 0, true) == WAIT_OBJECT_0)
+        {
+            held = true;
+            return true;
+        }
+
+        if (! RegisterWaitForSingleObject (&registration,
+                                           waitable.get(),
+                                           signalled,
+                                           state.get(),
+                                           INFINITE,
+                                           WT_EXECUTEONLYONCE | WT_EXECUTEINWAITTHREAD))
+        {
+            // Without a registered wait, the next attempt polls again
+            registration = nullptr;
+        }
+
+        return false;
+    }
+
+    void release()
+    {
+        held = false;
+    }
+
+private:
+    // Lives on the heap, so the pointer handed to the registered wait stays valid when the
+    // owning object is moved.
+    struct State
+    {
+        explicit State (std::function<void()> wakeIn)
+            : wake (std::move (wakeIn))
+        {
+        }
+
+        std::atomic<bool> acquired { false };
+        std::function<void()> wake;
+    };
+
+    // Runs on a thread-pool thread once the waitable is signalled.
+    static void CALLBACK signalled (void* context, BOOLEAN)
+    {
+        auto& s = *static_cast<State*> (context);
+        s.acquired = true;
+        s.wake();
+    }
+
+    void cancelWait()
+    {
+        // INVALID_HANDLE_VALUE blocks until a running callback has returned
+        if (registration != nullptr)
+            UnregisterWaitEx (std::exchange (registration, nullptr), INVALID_HANDLE_VALUE);
+    }
+
+    WindowsScopedEvent waitable;
+    HANDLE registration = nullptr;
+    std::unique_ptr<State> state;
+    bool held = false;
+
+    JUCE_DECLARE_NON_COPYABLE (FrameLatencyWaitable)
+};
+
+#if JUCE_UNIT_TESTS
+
+struct FrameLatencyWaitableTests final : public UnitTest
+{
+    FrameLatencyWaitableTests()
+        : UnitTest ("FrameLatencyWaitable", UnitTestCategories::graphics)
+    {}
+
+    // Drives a waitable over a plain auto-reset event, counting its wakes.
+    struct Fixture
+    {
+        HANDLE event = CreateEvent (nullptr, FALSE, FALSE, nullptr);
+        std::atomic<int> wakes { 0 };
+        WaitableEvent woken;
+        FrameLatencyWaitable waitable { event, [this] { ++wakes; woken.signal(); } };
+    };
+
+    void runTest() override
+    {
+        beginTest ("A miss arms, and one signal wakes once and then acquires");
+        {
+            Fixture f;
+            expect (! f.waitable.acquire());
+            expect (! f.waitable.acquire());
+            SetEvent (f.event);
+            expect (f.woken.wait (1000));
+            Thread::sleep (20);
+            expectEquals (f.wakes.load(), 1);
+            expect (f.waitable.acquire());
+        }
+
+        beginTest ("A held slot neither polls nor arms");
+        {
+            Fixture f;
+            SetEvent (f.event);
+            expect (f.waitable.acquire());
+            SetEvent (f.event);
+            expect (f.waitable.acquire());
+            Thread::sleep (20);
+            expectEquals (f.wakes.load(), 0);
+            expect (WaitForSingleObject (f.event, 0) == WAIT_OBJECT_0);
+
+            f.waitable.release();
+            expect (! f.waitable.acquire());
+        }
+
+        beginTest ("Destroying an armed waitable returns, signalled or not");
+        {
+            {
+                Fixture f;
+                expect (! f.waitable.acquire());
+            }
+            {
+                Fixture f;
+                expect (! f.waitable.acquire());
+                SetEvent (f.event);
+                expect (f.woken.wait (1000));
+            }
+            {
+                Fixture f;
+                expect (! f.waitable.acquire());
+                SetEvent (f.event);
+            }
+        }
+
+        beginTest ("Move-assigning an armed waitable is safe");
+        {
+            {
+                Fixture f;
+                expect (! f.waitable.acquire());
+                f.waitable = FrameLatencyWaitable{};
+                expectEquals (f.wakes.load(), 0);
+                expect (f.waitable.acquire());
+            }
+            {
+                Fixture f;
+                expect (! f.waitable.acquire());
+                FrameLatencyWaitable moved;
+                moved = std::move (f.waitable);
+                SetEvent (f.event);
+                expect (f.woken.wait (1000));
+                expect (moved.acquire());
+            }
+        }
+    }
+};
+
+static FrameLatencyWaitableTests frameLatencyWaitableTests;
+
+#endif
+
+//==============================================================================
 class SwapChain
 {
 public:
     SwapChain() = default;
 
-    HRESULT create (HWND hwnd, Rectangle<int> size, DxgiAdapter::Ptr adapter)
+    HRESULT create (HWND hwnd, Rectangle<int> size, DxgiAdapter::Ptr adapter, std::function<void()> wake)
     {
         if (chain != nullptr || hwnd == nullptr)
             return S_OK;
@@ -88,7 +310,7 @@ public:
             return E_FAIL;
 
         chain2->SetMaximumFrameLatency (1);
-        event.reset (chain2->GetFrameLatencyWaitableObject());
+        frameLatency = FrameLatencyWaitable { chain2->GetFrameLatencyWaitableObject(), std::move (wake) };
 
         createBuffer (adapter);
         return buffer != nullptr ? S_OK : E_FAIL;
@@ -158,13 +380,12 @@ public:
 
     bool canPresent()
     {
-        didWait = didWait || event == nullptr || (WaitForSingleObjectEx (event.get(), 0, true) == WAIT_OBJECT_0);
-        return didWait;
+        return frameLatency.acquire();
     }
 
     void didPresent()
     {
-        didWait = false;
+        frameLatency.release();
     }
 
     static constexpr uint32 swapChainFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -227,8 +448,7 @@ private:
     AssignableDirectX directX;
     ComSmartPtr<IDXGISwapChain1> chain;
     ComSmartPtr<ID2D1Bitmap1> buffer;
-    WindowsScopedEvent event;
-    bool didWait = false;
+    FrameLatencyWaitable frameLatency;
 };
 
 //==============================================================================
@@ -284,10 +504,12 @@ private:
 };
 
 //==============================================================================
-struct Direct2DHwndContext::HwndPimpl : public Pimpl
+struct Direct2DHwndContext::HwndPimpl : public Pimpl,
+                                        private AsyncUpdater
 {
 private:
     HWND hwnd;
+    std::function<void()> onFrameSlot;
     SwapChain swap;
     ComSmartPtr<ID2D1DeviceContext1> deviceContext;
     std::optional<CompositionTree> compositionTree;
@@ -319,7 +541,8 @@ private:
 
         if (! swap.canPaint())
         {
-            if (auto hr = swap.create (hwnd, getClientRect(), adapter); FAILED (hr))
+            // The wake arrives on a thread-pool thread; the updater carries it to the message thread
+            if (auto hr = swap.create (hwnd, getClientRect(), adapter, [this] { triggerAsyncUpdate(); }); FAILED (hr))
                 return false;
         }
 
@@ -405,12 +628,18 @@ private:
         JUCE_TRACE_LOG_D2D_PAINT_CALL (etw::direct2dHwndPaintEnd, getFrameId());
     }
 
+    void handleAsyncUpdate() override
+    {
+        onFrameSlot();
+    }
+
     JUCE_DECLARE_WEAK_REFERENCEABLE (HwndPimpl)
 
 public:
-    HwndPimpl (Direct2DHwndContext& ownerIn, HWND hwndIn)
+    HwndPimpl (Direct2DHwndContext& ownerIn, HWND hwndIn, std::function<void()> onFrameSlotIn)
         : Pimpl (ownerIn),
-          hwnd (hwndIn)
+          hwnd (hwndIn),
+          onFrameSlot (std::move (onFrameSlotIn))
     {
     }
 
@@ -574,7 +803,7 @@ public:
 };
 
 //==============================================================================
-Direct2DHwndContext::Direct2DHwndContext (HWND windowHandle)
+Direct2DHwndContext::Direct2DHwndContext (HWND windowHandle, std::function<void()> onFrameSlot)
 {
    #if JUCE_DIRECT2D_METRICS
     metrics = new Direct2DMetrics { Direct2DMetricsHub::getInstance()->lock,
@@ -583,7 +812,7 @@ Direct2DHwndContext::Direct2DHwndContext (HWND windowHandle)
     Direct2DMetricsHub::getInstance()->add (metrics);
    #endif
 
-    pimpl = std::make_unique<HwndPimpl> (*this, windowHandle);
+    pimpl = std::make_unique<HwndPimpl> (*this, windowHandle, std::move (onFrameSlot));
 }
 
 Direct2DHwndContext::~Direct2DHwndContext()

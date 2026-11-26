@@ -38,7 +38,10 @@ namespace juce
 class Direct2DHwndContext : public Direct2DGraphicsContext
 {
 public:
-    explicit Direct2DHwndContext (HWND windowHandle);
+    /*  onFrameSlot is called on the message thread when the swap chain frees a
+        frame slot that an earlier present attempt found taken.
+    */
+    Direct2DHwndContext (HWND windowHandle, std::function<void()> onFrameSlot);
     ~Direct2DHwndContext() override;
 
     void handleShowWindow();
