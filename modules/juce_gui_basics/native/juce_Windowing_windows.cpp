@@ -6133,7 +6133,10 @@ static BOOL CALLBACK enumMonitorsProc (HMONITOR hm, HDC, LPRECT, LPARAM userInfo
             {
                 if (String { displayDevice.DeviceName } == String { info.szDevice })
                 {
-                    frequency = (double) displaySettings.dmDisplayFrequency;
+                    // 0 and 1 mean the hardware's default rate, not a rate
+                    if (displaySettings.dmDisplayFrequency > 1)
+                        frequency = (double) displaySettings.dmDisplayFrequency;
+
                     break;
                 }
             }
@@ -6186,6 +6189,7 @@ void Displays::findDisplays (const Desktop& desktop)
         d.physicalBounds = D2DUtilities::toRectangle (monitor.totalAreaRect);
         d.logicalBounds = d.physicalBounds.toFloat();
         d.userBounds  = D2DUtilities::toRectangle (monitor.workAreaRect).toFloat();
+        d.verticalFrequencyHz = monitor.verticalFrequencyHz;
 
         displays.add (d);
     }
