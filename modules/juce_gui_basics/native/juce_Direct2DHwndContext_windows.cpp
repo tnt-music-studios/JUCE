@@ -47,39 +47,17 @@ using WindowsScopedEvent = std::unique_ptr<std::remove_pointer_t<HANDLE>, Functi
     presented as soon as the slot frees rather than a whole vblank later.
     Only one of the poll and the registered wait may wait at a time, because
     a successful wait consumes the signal.
+
+    The registered wait is handed a pointer to this object, so it can be
+    neither copied nor moved.
 */
 class FrameLatencyWaitable
 {
 public:
-    FrameLatencyWaitable() = default;
-
-    FrameLatencyWaitable (HANDLE waitableToOwn, std::function<void()> wake)
+    FrameLatencyWaitable (HANDLE waitableToOwn, std::function<void()> wakeIn)
         : waitable (waitableToOwn),
-          state (std::make_unique<State> (std::move (wake)))
+          wake (std::move (wakeIn))
     {
-    }
-
-    FrameLatencyWaitable (FrameLatencyWaitable&& other) noexcept
-        : waitable (std::move (other.waitable)),
-          registration (std::exchange (other.registration, nullptr)),
-          state (std::move (other.state)),
-          held (std::exchange (other.held, false))
-    {
-    }
-
-    FrameLatencyWaitable& operator= (FrameLatencyWaitable&& other) noexcept
-    {
-        if (this != &other)
-        {
-            // The pending wait must finish before its waitable is closed and its state freed
-            cancelWait();
-            waitable = std::move (other.waitable);
-            registration = std::exchange (other.registration, nullptr);
-            state = std::move (other.state);
-            held = std::exchange (other.held, false);
-        }
-
-        return *this;
     }
 
     ~FrameLatencyWaitable()
@@ -93,12 +71,12 @@ public:
     */
     bool acquire()
     {
-        if (held || waitable == nullptr)
+        if (held)
             return true;
 
         if (registration != nullptr)
         {
-            if (! state->acquired.exchange (false))
+            if (! acquired.exchange (false))
                 return false;
 
             cancelWait();
@@ -115,7 +93,7 @@ public:
         if (! RegisterWaitForSingleObject (&registration,
                                            waitable.get(),
                                            signalled,
-                                           state.get(),
+                                           this,
                                            INFINITE,
                                            WT_EXECUTEONLYONCE | WT_EXECUTEINWAITTHREAD))
         {
@@ -132,25 +110,12 @@ public:
     }
 
 private:
-    // Lives on the heap, so the pointer handed to the registered wait stays valid when the
-    // owning object is moved.
-    struct State
-    {
-        explicit State (std::function<void()> wakeIn)
-            : wake (std::move (wakeIn))
-        {
-        }
-
-        std::atomic<bool> acquired { false };
-        std::function<void()> wake;
-    };
-
     // Runs on a thread-pool thread once the waitable is signalled.
     static void CALLBACK signalled (void* context, BOOLEAN)
     {
-        auto& s = *static_cast<State*> (context);
-        s.acquired = true;
-        s.wake();
+        auto& self = *static_cast<FrameLatencyWaitable*> (context);
+        self.acquired = true;
+        self.wake();
     }
 
     void cancelWait()
@@ -161,11 +126,13 @@ private:
     }
 
     WindowsScopedEvent waitable;
+    std::function<void()> wake;
+    std::atomic<bool> acquired { false };
     HANDLE registration = nullptr;
-    std::unique_ptr<State> state;
     bool held = false;
 
     JUCE_DECLARE_NON_COPYABLE (FrameLatencyWaitable)
+    JUCE_DECLARE_NON_MOVEABLE (FrameLatencyWaitable)
 };
 
 #if JUCE_UNIT_TESTS
@@ -232,26 +199,6 @@ struct FrameLatencyWaitableTests final : public UnitTest
                 SetEvent (f.event);
             }
         }
-
-        beginTest ("Move-assigning an armed waitable is safe");
-        {
-            {
-                Fixture f;
-                expect (! f.waitable.acquire());
-                f.waitable = FrameLatencyWaitable{};
-                expectEquals (f.wakes.load(), 0);
-                expect (f.waitable.acquire());
-            }
-            {
-                Fixture f;
-                expect (! f.waitable.acquire());
-                FrameLatencyWaitable moved;
-                moved = std::move (f.waitable);
-                SetEvent (f.event);
-                expect (f.woken.wait (1000));
-                expect (moved.acquire());
-            }
-        }
     }
 };
 
@@ -310,7 +257,11 @@ public:
             return E_FAIL;
 
         chain2->SetMaximumFrameLatency (1);
-        frameLatency = FrameLatencyWaitable { chain2->GetFrameLatencyWaitableObject(), std::move (wake) };
+        // Without a waitable, every frame may be presented
+        if (auto* waitable = chain2->GetFrameLatencyWaitableObject())
+            frameLatency = std::make_unique<FrameLatencyWaitable> (waitable, std::move (wake));
+        else
+            frameLatency = nullptr;
 
         createBuffer (adapter);
         return buffer != nullptr ? S_OK : E_FAIL;
@@ -380,12 +331,13 @@ public:
 
     bool canPresent()
     {
-        return frameLatency.acquire();
+        return frameLatency == nullptr || frameLatency->acquire();
     }
 
     void didPresent()
     {
-        frameLatency.release();
+        if (frameLatency != nullptr)
+            frameLatency->release();
     }
 
     static constexpr uint32 swapChainFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -448,7 +400,7 @@ private:
     AssignableDirectX directX;
     ComSmartPtr<IDXGISwapChain1> chain;
     ComSmartPtr<ID2D1Bitmap1> buffer;
-    FrameLatencyWaitable frameLatency;
+    std::unique_ptr<FrameLatencyWaitable> frameLatency;
 };
 
 //==============================================================================
