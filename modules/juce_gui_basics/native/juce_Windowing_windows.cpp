@@ -6103,6 +6103,53 @@ struct MonitorInfo
     std::optional<double> verticalFrequencyHz;
 };
 
+// The exact refresh rate of the active mode on a GDI display device, or nothing if the display
+// configuration doesn't report one
+static std::optional<double> getExactRefreshRate (const WCHAR* gdiDeviceName)
+{
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    auto result = (LONG) ERROR_INSUFFICIENT_BUFFER;
+
+    while (result == ERROR_INSUFFICIENT_BUFFER)
+    {
+        UINT32 numPaths = 0, numModes = 0;
+
+        if (GetDisplayConfigBufferSizes (QDC_ONLY_ACTIVE_PATHS, &numPaths, &numModes) != ERROR_SUCCESS)
+            return {};
+
+        paths.resize (numPaths);
+        modes.resize (numModes);
+        result = QueryDisplayConfig (QDC_ONLY_ACTIVE_PATHS, &numPaths, paths.data(), &numModes, modes.data(), nullptr);
+        paths.resize (numPaths);
+    }
+
+    if (result != ERROR_SUCCESS)
+        return {};
+
+    for (const auto& path : paths)
+    {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = sizeof (source);
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+
+        if (DisplayConfigGetDeviceInfo (&source.header) != ERROR_SUCCESS
+            || String { source.viewGdiDeviceName } != String { gdiDeviceName })
+            continue;
+
+        const auto& rate = path.targetInfo.refreshRate;
+
+        if (rate.Numerator == 0 || rate.Denominator == 0)
+            return {};
+
+        return (double) rate.Numerator / (double) rate.Denominator;
+    }
+
+    return {};
+}
+
 static BOOL CALLBACK enumMonitorsProc (HMONITOR hm, HDC, LPRECT, LPARAM userInfo)
 {
     MONITORINFOEX info = {};
@@ -6117,10 +6164,11 @@ static BOOL CALLBACK enumMonitorsProc (HMONITOR hm, HDC, LPRECT, LPARAM userInfo
     if (SUCCEEDED (GetDpiForMonitor (hm, MDT_DEFAULT, &dpiX, &dpiY)))
         dpi = (dpiX + dpiY) / 2.0;
 
-    // Call EnumDisplayDevices and EnumDisplaySettings to get the refresh rate of the monitor
+    auto frequency = getExactRefreshRate (info.szDevice);
+
+    // Otherwise call EnumDisplayDevices and EnumDisplaySettings, which report whole hertz only
     BOOL ok = TRUE;
-    std::optional<double> frequency;
-    for (uint32 deviceNumber = 0; ok; ++deviceNumber)
+    for (uint32 deviceNumber = 0; ok && ! frequency.has_value(); ++deviceNumber)
     {
         DISPLAY_DEVICEW displayDevice{};
         displayDevice.cb = sizeof (displayDevice);
