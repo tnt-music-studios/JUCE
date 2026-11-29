@@ -466,8 +466,13 @@ private:
     ComSmartPtr<ID2D1DeviceContext1> deviceContext;
     std::optional<CompositionTree> compositionTree;
 
-    // Areas that must be repainted during the next paint call, between startFrame/endFrame
+    // deferredRepaintsNext holds the repaints asked for since the last frame, as asked.
+    // deferredRepaintsCurrent holds the areas of the frame being painted, which Present1 declares.
     RectangleList<int> deferredRepaintsCurrent, deferredRepaintsNext;
+
+    // One rectangle clips without a layer, and a layer costs by its bounding box, so a frame paints
+    // its bounds when they add no more than this to what it must paint anyway.
+    static constexpr int maxFrameWastePercent = 15;
 
     std::vector<RECT> dirtyRectangles;
     int64 lastFinishFrameTicks = 0;
@@ -518,7 +523,7 @@ private:
 
     RectangleList<int> getPaintAreas() const override
     {
-        return deferredRepaintsNext;
+        return deferredRepaintsNext.mergedIntoBoundsWithin (maxFrameWastePercent);
     }
 
     bool checkPaintReady() override
@@ -684,7 +689,7 @@ public:
         if (savedState == nullptr)
             return nullptr;
 
-        std::swap (deferredRepaintsNext, deferredRepaintsCurrent);
+        deferredRepaintsCurrent = getPaintAreas();
         deferredRepaintsNext.clear();
 
         JUCE_TRACE_LOG_D2D_PAINT_CALL (etw::direct2dHwndPaintStart, getFrameId());

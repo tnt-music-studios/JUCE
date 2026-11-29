@@ -458,6 +458,29 @@ public:
         return { minX, minY, maxX - minX, maxY - minY };
     }
 
+    /** Returns the list's bounding rectangle as a one-rectangle list when the bounds add no more
+        than maxWastePercent percent to the area the rectangles cover; otherwise returns this list.
+
+        Rectangles that overlap count twice, which only makes the bounds more likely.
+    */
+    RectangleList mergedIntoBoundsWithin (int maxWastePercent) const
+    {
+        if (rects.size() < 2)
+            return *this;
+
+        const auto area = [] (const RectangleType& r) { return (double) r.getWidth() * (double) r.getHeight(); };
+
+        auto covered = 0.0;
+
+        for (auto& r : rects)
+            covered += area (r);
+
+        const auto bounds = getBounds();
+
+        return (area (bounds) - covered) * 100.0 <= covered * (double) maxWastePercent ? RectangleList { bounds }
+                                                                                       : *this;
+    }
+
     /** Optimises the list into a minimum number of constituent rectangles.
 
         This will try to combine any adjacent rectangles into larger ones where
