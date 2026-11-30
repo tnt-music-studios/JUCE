@@ -226,7 +226,9 @@ public:
         chain = nullptr;
 
         // Make the waitable swap chain
-        // Create the swap chain with premultiplied alpha support for transparent windows
+        // Only opaque peers reach this chain (transparent ones present through the layered
+        // context), so it declares its alpha ignored, which lets the window manager skip
+        // blending and flip the window directly
         DXGI_SWAP_CHAIN_DESC1 swapChainDescription = {};
         swapChainDescription.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         swapChainDescription.Width = (UINT) size.getWidth();
@@ -238,7 +240,7 @@ public:
         swapChainDescription.Flags = swapChainFlags;
 
         swapChainDescription.Scaling = DXGI_SCALING_STRETCH;
-        swapChainDescription.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        swapChainDescription.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
 
         if (const auto hr = dxgiFactory->CreateSwapChainForComposition (adapter->direct3DDevice,
                                                                         &swapChainDescription,
