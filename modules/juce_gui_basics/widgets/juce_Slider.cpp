@@ -587,6 +587,11 @@ public:
 
             if (valueBox->isEditable() != shouldBeEditable) // (to avoid changing the single/double click flags unless we need to)
                 valueBox->setEditable (shouldBeEditable);
+
+            // a disabled slider that can still take focus keeps its text box as the stop
+            const auto keepsFocus = editableText && ! owner.isEnabled() && owner.isFocusableWhenDisabled();
+            valueBox->setFocusableWhenDisabled (keepsFocus);
+            valueBox->setWantsKeyboardFocus (shouldBeEditable || keepsFocus);
         }
     }
 
@@ -601,7 +606,6 @@ public:
             valueBox.reset (lf.createSliderTextBox (owner));
             owner.addAndMakeVisible (valueBox.get());
 
-            valueBox->setWantsKeyboardFocus (false);
             valueBox->setText (previousTextBoxContent, dontSendNotification);
             valueBox->setTooltip (owner.getTooltip());
             updateTextBoxEnablement();

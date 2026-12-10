@@ -67,7 +67,7 @@ public:
     enum class SkipDisabledComponents
     {
         no,  ///< Disabled components can receive focus.
-        yes  ///< Disabled components can't receive focus.
+        yes  ///< Disabled components can't receive focus, unless Component::setFocusableWhenDisabled() was used.
     };
 
     /** Creates a FocusTraverser that will not skip disabled components. */

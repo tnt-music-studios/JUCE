@@ -396,6 +396,7 @@ void ComboBox::enablementChanged()
     if (! isEnabled())
         hidePopup();
 
+    label->setFocusableWhenDisabled (! isEnabled() && isFocusableWhenDisabled());
     repaint();
 }
 
@@ -427,6 +428,7 @@ void ComboBox::lookAndFeelChanged()
             newLabel->setEditable (label->isEditable());
             newLabel->setJustificationType (label->getJustificationType());
             newLabel->setTooltip (label->getTooltip());
+            newLabel->setFocusableWhenDisabled (label->isFocusableWhenDisabled());
             newLabel->setText (label->getText(), dontSendNotification);
         }
 

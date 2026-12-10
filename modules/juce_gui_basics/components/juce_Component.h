@@ -1480,6 +1480,30 @@ public:
     */
     bool getMouseClickGrabsKeyboardFocus() const noexcept;
 
+    /** Chooses whether this component can keep or receive keyboard focus while it is disabled.
+
+        By default a disabled component can't be focused, and disabling a focused
+        component moves the focus elsewhere. Setting this flag lets keyboard users reach
+        a disabled control (for example to read its tooltip or have a screen reader
+        announce it as unavailable), as with an aria-disabled element on the web.
+
+        Because isEnabled() takes the component's parents into account, a component
+        whose parent is disabled is only reachable by focus traversal if the parent
+        also has this flag set.
+
+        Set it before disabling the component: Slider and ComboBox pass it to the part that
+        holds their focus when their enablement changes.
+
+        @see isFocusableWhenDisabled, setWantsKeyboardFocus, setEnabled
+    */
+    void setFocusableWhenDisabled (bool shouldBeFocusable) noexcept;
+
+    /** Returns the last value set with setFocusableWhenDisabled().
+
+        @see setFocusableWhenDisabled
+    */
+    bool isFocusableWhenDisabled() const noexcept;
+
     /** Tries to give keyboard focus to this component.
 
         When the user clicks on a component or its grabKeyboardFocus() method is
@@ -2704,6 +2728,7 @@ private:
         bool isKeyboardFocusContainerFlag : 1;
         bool childKeyboardFocusedFlag     : 1;
         bool dontFocusOnMouseClickFlag    : 1;
+        bool focusableWhenDisabledFlag    : 1;
         bool hasFocusOutlineFlag          : 1;
         bool alwaysOnTopFlag              : 1;
         bool bufferToImageFlag            : 1;

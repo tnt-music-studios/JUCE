@@ -2933,9 +2933,19 @@ bool Component::getMouseClickGrabsKeyboardFocus() const noexcept
     return ! flags.dontFocusOnMouseClickFlag;
 }
 
+void Component::setFocusableWhenDisabled (bool shouldBeFocusable) noexcept
+{
+    flags.focusableWhenDisabledFlag = shouldBeFocusable;
+}
+
+bool Component::isFocusableWhenDisabled() const noexcept
+{
+    return flags.focusableWhenDisabledFlag;
+}
+
 bool Component::getWantsKeyboardFocus() const noexcept
 {
-    return flags.wantsKeyboardFocusFlag && ! flags.isDisabledFlag;
+    return flags.wantsKeyboardFocusFlag && (! flags.isDisabledFlag || flags.focusableWhenDisabledFlag);
 }
 
 void Component::setFocusContainerType (FocusContainerType containerType) noexcept
@@ -3050,7 +3060,7 @@ void Component::grabKeyboardFocusInternal (FocusChangeType cause, bool canTryPar
         return;
 
     if (flags.wantsKeyboardFocusFlag
-        && (isEnabled() || parentComponent == nullptr))
+        && (isEnabled() || flags.focusableWhenDisabledFlag || parentComponent == nullptr))
     {
         takeKeyboardFocus (cause, direction);
         return;
@@ -3206,7 +3216,8 @@ void Component::setEnabled (bool shouldBeEnabled)
         BailOutChecker checker (this);
         componentListeners.callChecked (checker, [this] (ComponentListener& l) { l.componentEnablementChanged (*this); });
 
-        if (! shouldBeEnabled && hasKeyboardFocus (true))
+        if (! shouldBeEnabled && hasKeyboardFocus (true)
+            && ! currentlyFocusedComponent->isFocusableWhenDisabled())
         {
             if (parentComponent != nullptr)
                 parentComponent->grabKeyboardFocus();

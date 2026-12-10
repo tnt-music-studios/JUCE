@@ -59,7 +59,7 @@ struct FocusHelpers
         {
             constexpr auto no = FocusTraverser::SkipDisabledComponents::no;
 
-            if (c->isVisible() && (c->isEnabled() || skipDisabledComponents == no))
+            if (c->isVisible() && (c->isEnabled() || c->isFocusableWhenDisabled() || skipDisabledComponents == no))
                 localComponents.push_back (c);
         }
 
