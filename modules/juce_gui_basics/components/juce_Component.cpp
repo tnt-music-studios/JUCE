@@ -744,9 +744,11 @@ void Component::createDesktopWindow (const DesktopWindowOptions& optionsIn)
         {
             flags.hasHeavyweightPeerFlag = true;
 
-            peer = createNewPeer (options.withStyleFlags (styleWanted));
-
+            // listed before the peer exists, because creating the peer can already bring
+            // windows opened from this one (such as its drop shadow) to the front
             Desktop::getInstance().addDesktopComponent (this);
+
+            peer = createNewPeer (options.withStyleFlags (styleWanted));
 
             peer->setCustomPlatformScaleFactor (oldCustomScale);
 
