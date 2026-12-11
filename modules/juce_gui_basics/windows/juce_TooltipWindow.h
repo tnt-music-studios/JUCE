@@ -126,10 +126,13 @@ public:
         PopupMenu pins the tip of an item highlighted with the arrow keys. Pass nullptr to
         unpin, e.g. when the user presses escape.
 
+        Pass true for showAtOnce to skip the delay, for a tip the user has asked for explicitly, e.g.
+        by pressing return on a focused component that is disabled.
+
         @returns true if a pinned tip was showing (a tip still waiting for its delay isn't)
         @see setShowsPinnedTips
     */
-    static bool pinTo (Component* componentToPin);
+    static bool pinTo (Component* componentToPin, bool showAtOnce = false);
 
     /** Returns the component that the tips are pinned to, or nullptr if there's none or no
         TooltipWindow shows pinned tips.
@@ -196,8 +199,6 @@ private:
     static constexpr int timerIntervalMs = 123;
 
     struct PinnedTip;
-
-    static bool pin (Component*, std::optional<uint32> timePinned);
 
     enum ShownManually { yes, no };
     void displayTipInternal (Point<int>, const String&, ShownManually, Rectangle<int> screenAreaToKeepClear = {});

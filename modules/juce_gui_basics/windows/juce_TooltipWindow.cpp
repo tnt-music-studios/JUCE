@@ -111,7 +111,7 @@ void TooltipWindow::mouseDown (const MouseEvent& e)
     if (showsPinnedTips)
     {
         auto* pressed = e.eventComponent;
-        pin (pressed != nullptr && ! pressed->isEnabled() ? pressed : nullptr, std::nullopt);
+        pinTo (pressed != nullptr && ! pressed->isEnabled() ? pressed : nullptr, true);
     }
 }
 
@@ -259,12 +259,7 @@ std::unique_ptr<AccessibilityHandler> TooltipWindow::createAccessibilityHandler(
     return createIgnoredAccessibilityHandler (*this);
 }
 
-bool TooltipWindow::pinTo (Component* componentToPin)
-{
-    return pin (componentToPin, Time::getApproximateMillisecondCounter());
-}
-
-bool TooltipWindow::pin (Component* componentToPin, std::optional<uint32> timePinned)
+bool TooltipWindow::pinTo (Component* componentToPin, bool showAtOnce)
 {
     if (PinnedTip::getWindows().isEmpty())
         return false;
@@ -279,7 +274,7 @@ bool TooltipWindow::pin (Component* componentToPin, std::optional<uint32> timePi
 
     pinnedTip.component = componentToPin;
     pinnedTip.mousePosition = Desktop::getInstance().getMainMouseSource().getScreenPosition();
-    pinnedTip.timePinned = timePinned;
+    pinnedTip.timePinned = showAtOnce ? std::nullopt : std::make_optional (Time::getApproximateMillisecondCounter());
 
     for (auto* w : Array<TooltipWindow*> (windows))
         w->updatePinnedTip();
