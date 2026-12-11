@@ -795,12 +795,12 @@ void LookAndFeel_V4::drawPopupMenuItem (Graphics& g, const Rectangle<int>& area,
 
         auto r  = area.reduced (1);
 
-        if (isHighlighted && isActive)
+        if (isHighlighted)
         {
             g.setColour (findColour (PopupMenu::highlightedBackgroundColourId));
             g.fillRect (r);
 
-            g.setColour (findColour (PopupMenu::highlightedTextColourId));
+            g.setColour (findColour (PopupMenu::highlightedTextColourId).withMultipliedAlpha (isActive ? 1.0f : 0.5f));
         }
         else
         {

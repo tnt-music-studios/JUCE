@@ -171,6 +171,15 @@ public:
         */
         String shortcutKeyDescription;
 
+        /** An optional tooltip for this item, shown by a TooltipWindow.
+
+            An inactive item that has a tooltip can still be highlighted with the mouse or
+            the keyboard, so that the user can read why it's unavailable, but it can't be
+            triggered. Accessibility clients report such an item as disabled, with the
+            tooltip as its help text.
+        */
+        String tooltip;
+
         /** A colour to use to draw the menu text.
             By default this is transparent black, which means that the LookAndFeel should choose the colour.
         */
@@ -205,6 +214,8 @@ public:
         Item& setCustomComponent (ReferenceCountedObjectPtr<CustomComponent> customComponent) & noexcept;
         /** Sets the image property (and returns a reference to this item to allow chaining). */
         Item& setImage (std::unique_ptr<Drawable>) & noexcept;
+        /** Sets the tooltip property (and returns a reference to this item to allow chaining). */
+        Item& setTooltip (String newTooltip) & noexcept;
 
         /** Sets the isTicked flag (and returns a reference to this item to allow chaining). */
         Item&& setTicked (bool shouldBeTicked = true) && noexcept;
@@ -220,6 +231,8 @@ public:
         Item&& setCustomComponent (ReferenceCountedObjectPtr<CustomComponent> customComponent) && noexcept;
         /** Sets the image property (and returns a reference to this item to allow chaining). */
         Item&& setImage (std::unique_ptr<Drawable>) && noexcept;
+        /** Sets the tooltip property (and returns a reference to this item to allow chaining). */
+        Item&& setTooltip (String newTooltip) && noexcept;
     };
 
     /** Adds an item to the menu.

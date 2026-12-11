@@ -76,9 +76,16 @@ static bool canBeTriggered (const Item& item) noexcept
         && (item.customComponent == nullptr || item.customComponent->isTriggeredAutomatically());
 }
 
+static bool canBeHighlighted (const Item& item) noexcept
+{
+    // An inactive item that has a tooltip can be highlighted, so that the user can read why
+    // it's unavailable, but it's never triggered.
+    return item.isEnabled || item.tooltip.isNotEmpty();
+}
+
 static bool canBeHighlightedByKeyboard (const Item& item) noexcept
 {
-    return item.isEnabled
+    return canBeHighlighted (item)
         && item.itemID != 0
         && ! item.isSectionHeader;
 }
@@ -127,7 +134,8 @@ struct HeaderItemComponent final : public CustomComponent
 };
 
 //==============================================================================
-struct ItemComponent final : public Component
+struct ItemComponent final : public Component,
+                             public TooltipClient
 {
     ItemComponent (const Item& i, const Options& o, MenuWindow& parent)
         : item (i), parentWindow (parent), options (o), customComp (i.customComponent)
@@ -137,6 +145,10 @@ struct ItemComponent final : public Component
             customComp = *new HeaderItemComponent (item.text, options);
             setEnabled (false);
         }
+
+        // so that accessibility clients report a highlightable inactive item as unavailable
+        if (! item.isEnabled && canBeHighlighted (item))
+            setEnabled (false);
 
         if (customComp != nullptr)
         {
@@ -196,7 +208,7 @@ struct ItemComponent final : public Component
 
     void setHighlighted (bool shouldBeHighlighted)
     {
-        shouldBeHighlighted = shouldBeHighlighted && item.isEnabled;
+        shouldBeHighlighted = shouldBeHighlighted && canBeHighlighted (item);
 
         if (isHighlighted != shouldBeHighlighted)
         {
@@ -223,7 +235,15 @@ struct ItemComponent final : public Component
 
     static bool isAccessibilityHandlerRequired (const Item& item)
     {
-        return item.isSectionHeader || hasActiveSubMenu (item) || canBeTriggered (item);
+        return item.isSectionHeader
+            || hasActiveSubMenu (item)
+            || canBeTriggered (item)
+            || (! item.isEnabled && canBeHighlightedByKeyboard (item));
+    }
+
+    String getTooltip() override
+    {
+        return item.tooltip;
     }
 
     Item item;
@@ -245,6 +265,11 @@ private:
         String getTitle() const override
         {
             return itemComponent.item.text;
+        }
+
+        String getHelp() const override
+        {
+            return itemComponent.item.tooltip;
         }
 
         AccessibleState getCurrentState() const override
@@ -1832,6 +1857,7 @@ PopupMenu::Item::Item (const Item& other)
     customCallback (other.customCallback),
     commandManager (other.commandManager),
     shortcutKeyDescription (other.shortcutKeyDescription),
+    tooltip (other.tooltip),
     colour (other.colour),
     isEnabled (other.isEnabled),
     isTicked (other.isTicked),
@@ -1851,6 +1877,7 @@ PopupMenu::Item& PopupMenu::Item::operator= (const Item& other)
     customCallback = other.customCallback;
     commandManager = other.commandManager;
     shortcutKeyDescription = other.shortcutKeyDescription;
+    tooltip = other.tooltip;
     colour = other.colour;
     isEnabled = other.isEnabled;
     isTicked = other.isTicked;
@@ -1902,6 +1929,12 @@ PopupMenu::Item& PopupMenu::Item::setImage (std::unique_ptr<Drawable> newImage) 
     return *this;
 }
 
+PopupMenu::Item& PopupMenu::Item::setTooltip (String newTooltip) & noexcept
+{
+    tooltip = std::move (newTooltip);
+    return *this;
+}
+
 PopupMenu::Item&& PopupMenu::Item::setTicked (bool shouldBeTicked) && noexcept
 {
     isTicked = shouldBeTicked;
@@ -1941,6 +1974,12 @@ PopupMenu::Item&& PopupMenu::Item::setCustomComponent (ReferenceCountedObjectPtr
 PopupMenu::Item&& PopupMenu::Item::setImage (std::unique_ptr<Drawable> newImage) && noexcept
 {
     image = std::move (newImage);
+    return std::move (*this);
+}
+
+PopupMenu::Item&& PopupMenu::Item::setTooltip (String newTooltip) && noexcept
+{
+    tooltip = std::move (newTooltip);
     return std::move (*this);
 }
 
