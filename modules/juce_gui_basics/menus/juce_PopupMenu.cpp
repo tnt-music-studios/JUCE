@@ -1424,6 +1424,7 @@ struct MenuWindow final : public Component, private AsyncUpdater
                 if (canBeHighlightedByKeyboard (mic->item) || hasActiveSubMenu (mic->item))
                 {
                     setCurrentlyHighlightedChild (mic);
+                    TooltipWindow::pinTo (mic);
                     return;
                 }
             }

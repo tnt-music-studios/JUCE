@@ -35,6 +35,27 @@
 namespace juce
 {
 
+// There's only one keyboard, so a pinned tip is shared by all the windows that show pinned tips.
+struct TooltipWindow::PinnedTip
+{
+    Component::SafePointer<Component> component;
+
+    // The mouse position when the tip was pinned, or nullopt if the mouse has moved since then
+    std::optional<Point<float>> mousePosition;
+
+    static PinnedTip& get()
+    {
+        static PinnedTip pinnedTip;
+        return pinnedTip;
+    }
+
+    static Array<TooltipWindow*>& getWindows()
+    {
+        static Array<TooltipWindow*> windows;
+        return windows;
+    }
+};
+
 TooltipWindow::TooltipWindow (Component* parentComp, int delayMs)
     : Component ("tooltip"),
       millisecondsBeforeTipAppears (delayMs)
@@ -51,7 +72,7 @@ TooltipWindow::TooltipWindow (Component* parentComp, int delayMs)
     if (desktop.getMainMouseSource().canHover())
     {
         desktop.addGlobalMouseListener (this);
-        startTimer (123);
+        startTimer (timerIntervalMs);
     }
 }
 
@@ -59,6 +80,7 @@ TooltipWindow::~TooltipWindow()
 {
     hideTip();
     Desktop::getInstance().removeGlobalMouseListener (this);
+    PinnedTip::getWindows().removeFirstMatchingValue (this);
 }
 
 void TooltipWindow::setMillisecondsBeforeTipAppears (const int newTimeMs) noexcept
@@ -77,21 +99,45 @@ void TooltipWindow::mouseEnter (const MouseEvent& e)
         hideTip();
 }
 
-void TooltipWindow::mouseDown (const MouseEvent&)
+void TooltipWindow::mouseDown (const MouseEvent& e)
 {
     if (isVisible())
         dismissalMouseEventOccurred = true;
+
+    if (showsPinnedTips)
+    {
+        auto* pressed = e.eventComponent;
+        pinTo (pressed != nullptr && ! pressed->isEnabled() ? pressed : nullptr);
+    }
 }
 
 void TooltipWindow::mouseWheelMove (const MouseEvent&, const MouseWheelDetails&)
 {
     if (isVisible())
         dismissalMouseEventOccurred = true;
+
+    if (showsPinnedTips)
+        pinTo (nullptr);
 }
 
-void TooltipWindow::updatePosition (const String& tip, Point<int> pos, Rectangle<int> parentArea)
+void TooltipWindow::updatePosition (const String& tip, Point<int> pos, Rectangle<int> parentArea,
+                                    Rectangle<int> areaToKeepClear)
 {
-    setBounds (getLookAndFeel().getTooltipBounds (tip, pos, parentArea));
+    auto bounds = getLookAndFeel().getTooltipBounds (tip, pos, parentArea);
+
+    if (! areaToKeepClear.isEmpty())
+    {
+        // A pinned tip sits just below its component, or just above it if there's no room below
+        constexpr int gap = 6;
+        bounds.setPosition (areaToKeepClear.getX(), areaToKeepClear.getBottom() + gap);
+
+        if (bounds.getBottom() > parentArea.getBottom())
+            bounds.setY (areaToKeepClear.getY() - gap - bounds.getHeight());
+
+        bounds = bounds.constrainedWithin (parentArea);
+    }
+
+    setBounds (bounds);
     setVisible (true);
 }
 
@@ -106,7 +152,8 @@ void TooltipWindow::displayTip (Point<int> screenPos, const String& tip)
     displayTipInternal (screenPos, tip, ShownManually::yes);
 }
 
-void TooltipWindow::displayTipInternal (Point<int> screenPos, const String& tip, ShownManually shownManually)
+void TooltipWindow::displayTipInternal (Point<int> screenPos, const String& tip, ShownManually shownManually,
+                                        Rectangle<int> screenAreaToKeepClear)
 {
     if (! reentrant)
     {
@@ -121,13 +168,16 @@ void TooltipWindow::displayTipInternal (Point<int> screenPos, const String& tip,
         if (auto* parent = getParentComponent())
         {
             updatePosition (tip, parent->getLocalPoint (nullptr, screenPos),
-                            parent->getLocalBounds());
+                            parent->getLocalBounds(),
+                            parent->getLocalArea (nullptr, screenAreaToKeepClear));
         }
         else
         {
             const auto physicalPos = detail::ScalingHelpers::scaledScreenPosToUnscaled (screenPos);
             const auto scaledPos = detail::ScalingHelpers::unscaledScreenPosToScaled (*this, physicalPos);
-            updatePosition (tip, scaledPos, Desktop::getInstance().getDisplays().getDisplayForPoint (screenPos.toFloat())->userBounds.getLargestIntegerWithin());
+            const auto physicalArea = detail::ScalingHelpers::scaledScreenPosToUnscaled (screenAreaToKeepClear);
+            const auto scaledArea = detail::ScalingHelpers::unscaledScreenPosToScaled (*this, physicalArea);
+            updatePosition (tip, scaledPos, Desktop::getInstance().getDisplays().getDisplayForPoint (screenPos.toFloat())->userBounds.getLargestIntegerWithin(), scaledArea);
 
             addToDesktop (DesktopWindowOptions().withStyleFlags (ComponentPeer::windowHasDropShadow
                                                                  | ComponentPeer::windowIsTemporary
@@ -179,6 +229,7 @@ void TooltipWindow::hideTip()
         tipShowing = {};
         manuallyShownTip = {};
         dismissalMouseEventOccurred = false;
+        pinnedTipArea.reset();
 
         removeFromDesktop();
         setVisible (false);
@@ -204,8 +255,94 @@ std::unique_ptr<AccessibilityHandler> TooltipWindow::createAccessibilityHandler(
     return createIgnoredAccessibilityHandler (*this);
 }
 
+bool TooltipWindow::pinTo (Component* componentToPin)
+{
+    if (PinnedTip::getWindows().isEmpty())
+        return false;
+
+    auto& pinnedTip = PinnedTip::get();
+
+    if (componentToPin == nullptr && ! pinnedTip.mousePosition.has_value())
+        return false;
+
+    auto& windows = PinnedTip::getWindows();
+    const auto wasShowing = std::any_of (windows.begin(), windows.end(), [] (auto* w) { return w->pinnedTipArea.has_value(); });
+
+    pinnedTip.component = componentToPin;
+    pinnedTip.mousePosition = Desktop::getInstance().getMainMouseSource().getScreenPosition();
+
+    for (auto* w : Array<TooltipWindow*> (windows))
+        w->updatePinnedTip();
+
+    return wasShowing;
+}
+
+Component* TooltipWindow::getPinnedComponent() noexcept
+{
+    return PinnedTip::getWindows().isEmpty() ? nullptr : PinnedTip::get().component.getComponent();
+}
+
+void TooltipWindow::setShowsPinnedTips (bool shouldShowPinnedTips)
+{
+    showsPinnedTips = shouldShowPinnedTips;
+
+    if (shouldShowPinnedTips)
+    {
+        PinnedTip::getWindows().addIfNotAlreadyThere (this);
+
+        if (! isTimerRunning())
+            startTimer (timerIntervalMs);
+    }
+    else
+    {
+        PinnedTip::getWindows().removeFirstMatchingValue (this);
+
+        if (pinnedTipArea.has_value())
+            hideTip();
+    }
+}
+
+bool TooltipWindow::updatePinnedTip()
+{
+    auto& pinnedTip = PinnedTip::get();
+    const auto mousePos = Desktop::getInstance().getMainMouseSource().getScreenPosition();
+
+    // the mouse moving takes the tips back from whatever pinned them
+    if (pinnedTip.mousePosition.has_value() && pinnedTip.mousePosition->getDistanceFrom (mousePos) > 2.0f)
+        pinnedTip = {};
+
+    if (! pinnedTip.mousePosition.has_value())
+    {
+        if (pinnedTipArea.has_value())
+            hideTip();
+
+        return false;
+    }
+
+    auto* c = pinnedTip.component.getComponent();
+    const auto tip = c != nullptr && c->isShowing() && (getParentComponent() == nullptr || c->getPeer() == getPeer())
+                   ? getTipFor (*c)
+                   : String();
+
+    if (tip.isEmpty())
+    {
+        hideTip();
+    }
+    else if (const auto area = c->getScreenBounds(); area != pinnedTipArea || tip != tipShowing)
+    {
+        lastComponentUnderMouse = c; // the tip window is scaled for and opened from this component
+        displayTipInternal (area.getBottomLeft(), tip, ShownManually::no, area);
+        pinnedTipArea = area;
+    }
+
+    return true;
+}
+
 void TooltipWindow::timerCallback()
 {
+    if (showsPinnedTips && updatePinnedTip())
+        return;
+
     const auto mouseSource = Desktop::getInstance().getMainMouseSource();
     auto* newComp = mouseSource.isTouch() ? nullptr : mouseSource.getComponentUnderMouse();
 
