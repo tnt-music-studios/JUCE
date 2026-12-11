@@ -1485,7 +1485,9 @@ public:
         By default a disabled component can't be focused, and disabling a focused
         component moves the focus elsewhere. Setting this flag lets keyboard users reach
         a disabled control (for example to read its tooltip or have a screen reader
-        announce it as unavailable), as with an aria-disabled element on the web.
+        announce it as unavailable), as with an aria-disabled element on the web. A mouse
+        click still doesn't give it the focus, just as a click on a disabled native control
+        doesn't.
 
         A focused component that is disabled doesn't receive any key presses: they go to
         its nearest enabled parent instead.

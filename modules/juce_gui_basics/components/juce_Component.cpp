@@ -3064,8 +3064,11 @@ void Component::grabKeyboardFocusInternal (FocusChangeType cause, bool canTryPar
     if (! isShowing())
         return;
 
+    // (a disabled component that can take focus is reached by the keyboard, never by a click)
     if (flags.wantsKeyboardFocusFlag
-        && (isEnabled() || flags.focusableWhenDisabledFlag || parentComponent == nullptr))
+        && (isEnabled()
+            || (flags.focusableWhenDisabledFlag && cause != focusChangedByMouseClick)
+            || parentComponent == nullptr))
     {
         takeKeyboardFocus (cause, direction);
         return;
