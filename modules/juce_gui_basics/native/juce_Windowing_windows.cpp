@@ -5927,8 +5927,16 @@ Point<float> MouseInputSource::getCurrentRawMousePosition()
 {
     const ScopedThreadDPIAwarenessSetter::NativeImpl scope { juce_messageWindowHandle };
 
+    // GetCursorPos fails while the session is locked or a secure desktop holds the input, and
+    // leaves its POINT unwritten: report the last position it gave, so the mouse hasn't moved.
+    static std::atomic<POINT> lastKnownPos { POINT{} };
+
     POINT mousePos;
-    GetCursorPos (&mousePos);
+
+    if (GetCursorPos (&mousePos))
+        lastKnownPos = mousePos;
+    else
+        mousePos = lastKnownPos;
 
     const auto p = D2DUtilities::toPoint (mousePos).toFloat();
     return detail::ScalingHelpers::convertPhysicalScreenPointToLogical (p);
