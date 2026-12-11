@@ -114,18 +114,19 @@ public:
         e.g. by moving the keyboard focus to it with the tab key.
 
         Every TooltipWindow that has opted in with setShowsPinnedTips() shows that component's
-        tip at once, just below the component (or just above it if there's no room below),
-        rather than at the mouse position. While it's shown, the tip is re-read and follows
-        the component if it moves, and it stays until the mouse moves or is pressed, the
-        keyboard focus leaves the component, or the component is hidden or deleted. Until
-        the mouse moves, no tip is shown for hovering.
+        tip after the same delay as a tip for the hovering mouse (see
+        setMillisecondsBeforeTipAppears()), just below the component (or just above it if
+        there's no room below), rather than at the mouse position. While it's shown, the tip is
+        re-read and follows the component if it moves, and it stays until the mouse moves or is
+        pressed, the keyboard focus leaves the component, or the component is hidden or deleted.
+        Until the mouse moves, no tip is shown for hovering.
 
         Component pins the tip of a component that gains the keyboard focus from the tab key,
         and unpins it when the focus moves outside that component in any other way, and
         PopupMenu pins the tip of an item highlighted with the arrow keys. Pass nullptr to
         unpin, e.g. when the user presses escape.
 
-        @returns true if a pinned tip was showing
+        @returns true if a pinned tip was showing (a tip still waiting for its delay isn't)
         @see setShowsPinnedTips
     */
     static bool pinTo (Component* componentToPin);
@@ -139,9 +140,9 @@ public:
 
     /** Chooses whether this window shows pinned tips (see pinTo()).
 
-        When this is enabled, a mouse press on a disabled component also pins its tip, so that
-        the user can read why the component can't be used. By default this is disabled, and
-        the window only shows tips for the mouse hovering over a component.
+        When this is enabled, a mouse press on a disabled component also pins its tip, and shows
+        it at once, so that the user can read why the component can't be used. By default this
+        is disabled, and the window only shows tips for the mouse hovering over a component.
 
         @see pinTo
     */
@@ -195,6 +196,8 @@ private:
     static constexpr int timerIntervalMs = 123;
 
     struct PinnedTip;
+
+    static bool pin (Component*, std::optional<uint32> timePinned);
 
     enum ShownManually { yes, no };
     void displayTipInternal (Point<int>, const String&, ShownManually, Rectangle<int> screenAreaToKeepClear = {});

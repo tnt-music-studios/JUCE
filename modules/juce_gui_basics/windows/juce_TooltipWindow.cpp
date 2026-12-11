@@ -43,6 +43,10 @@ struct TooltipWindow::PinnedTip
     // The mouse position when the tip was pinned, or nullopt if the mouse has moved since then
     std::optional<Point<float>> mousePosition;
 
+    // When the tip was pinned, if it waits the same delay as a tip for the hovering mouse, or
+    // nullopt if it shows at once
+    std::optional<uint32> timePinned;
+
     static PinnedTip& get()
     {
         static PinnedTip pinnedTip;
@@ -107,7 +111,7 @@ void TooltipWindow::mouseDown (const MouseEvent& e)
     if (showsPinnedTips)
     {
         auto* pressed = e.eventComponent;
-        pinTo (pressed != nullptr && ! pressed->isEnabled() ? pressed : nullptr);
+        pin (pressed != nullptr && ! pressed->isEnabled() ? pressed : nullptr, std::nullopt);
     }
 }
 
@@ -257,6 +261,11 @@ std::unique_ptr<AccessibilityHandler> TooltipWindow::createAccessibilityHandler(
 
 bool TooltipWindow::pinTo (Component* componentToPin)
 {
+    return pin (componentToPin, Time::getApproximateMillisecondCounter());
+}
+
+bool TooltipWindow::pin (Component* componentToPin, std::optional<uint32> timePinned)
+{
     if (PinnedTip::getWindows().isEmpty())
         return false;
 
@@ -270,6 +279,7 @@ bool TooltipWindow::pinTo (Component* componentToPin)
 
     pinnedTip.component = componentToPin;
     pinnedTip.mousePosition = Desktop::getInstance().getMainMouseSource().getScreenPosition();
+    pinnedTip.timePinned = timePinned;
 
     for (auto* w : Array<TooltipWindow*> (windows))
         w->updatePinnedTip();
@@ -319,8 +329,11 @@ bool TooltipWindow::updatePinnedTip()
         return false;
     }
 
+    const auto delayHasPassed = ! pinnedTip.timePinned.has_value()
+                             || Time::getApproximateMillisecondCounter() - *pinnedTip.timePinned >= (uint32) millisecondsBeforeTipAppears;
+
     auto* c = pinnedTip.component.getComponent();
-    const auto tip = c != nullptr && c->isShowing() && (getParentComponent() == nullptr || c->getPeer() == getPeer())
+    const auto tip = delayHasPassed && c != nullptr && c->isShowing() && (getParentComponent() == nullptr || c->getPeer() == getPeer())
                    ? getTipFor (*c)
                    : String();
 
