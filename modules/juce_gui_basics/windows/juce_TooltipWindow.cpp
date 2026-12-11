@@ -307,13 +307,17 @@ void TooltipWindow::setShowsPinnedTips (bool shouldShowPinnedTips)
     }
 }
 
+bool TooltipWindow::mouseHasMovedFrom (Point<float> screenPositionWhenPinned)
+{
+    return Desktop::getInstance().getMainMouseSource().getScreenPosition().getDistanceFrom (screenPositionWhenPinned) > 2.0f;
+}
+
 bool TooltipWindow::updatePinnedTip()
 {
     auto& pinnedTip = PinnedTip::get();
-    const auto mousePos = Desktop::getInstance().getMainMouseSource().getScreenPosition();
 
     // the mouse moving takes the tips back from whatever pinned them
-    if (pinnedTip.mousePosition.has_value() && pinnedTip.mousePosition->getDistanceFrom (mousePos) > 2.0f)
+    if (pinnedTip.mousePosition.has_value() && mouseHasMovedFrom (*pinnedTip.mousePosition))
         pinnedTip = {};
 
     if (! pinnedTip.mousePosition.has_value())

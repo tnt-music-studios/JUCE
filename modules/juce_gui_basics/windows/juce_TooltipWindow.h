@@ -185,6 +185,16 @@ public:
     /** @internal */
     std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override;
 
+protected:
+    //==============================================================================
+    /** Returns true if the mouse has moved away from where it was when a tip was pinned, which
+        unpins it.
+        This can be overridden for custom behaviour.
+
+        @see pinTo
+    */
+    virtual bool mouseHasMovedFrom (Point<float> screenPositionWhenPinned);
+
 private:
     //==============================================================================
     Point<float> lastMousePos;
