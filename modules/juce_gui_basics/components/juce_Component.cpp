@@ -2870,7 +2870,7 @@ void Component::internalKeyboardFocusGain (FocusChangeType cause,
 {
     if (cause == focusChangedByTabKey)
         TooltipWindow::pinTo (this);
-    else if (auto* pinned = TooltipWindow::getPinnedComponent(); pinned == nullptr || ! pinned->isParentOf (this))
+    else if (auto* pinned = TooltipWindow::getPinnedComponent(); pinned == nullptr || (pinned != this && ! pinned->isParentOf (this)))
         TooltipWindow::pinTo (nullptr);
 
     focusGainedWithDirection (cause, direction);
