@@ -1795,7 +1795,7 @@ private:
         {
         }
 
-        bool isReadOnly() const override  { return false; }
+        bool isReadOnly() const override  { return ! slider.isEnabled(); }
 
         double getCurrentValue() const override
         {
@@ -1805,6 +1805,9 @@ private:
 
         void setValue (double newValue) override
         {
+            if (isReadOnly())
+                return;
+
             Slider::ScopedDragNotification drag (slider);
 
             if (useMaxValue)

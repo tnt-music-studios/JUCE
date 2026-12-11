@@ -1487,6 +1487,9 @@ public:
         a disabled control (for example to read its tooltip or have a screen reader
         announce it as unavailable), as with an aria-disabled element on the web.
 
+        A focused component that is disabled doesn't receive any key presses: they go to
+        its nearest enabled parent instead.
+
         Because isEnabled() takes the component's parents into account, a component
         whose parent is disabled is only reachable by focus traversal if the parent
         also has this flag set.

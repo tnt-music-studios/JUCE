@@ -202,6 +202,12 @@ Component* ComponentPeer::getTargetForKeyPress()
         if (auto* currentModalComp = Component::getCurrentlyModalComponent())
             c = currentModalComp;
 
+    // A component that has kept the focus while disabled (see Component::setFocusableWhenDisabled)
+    // doesn't receive key presses: they go to its nearest enabled parent instead.
+    if (c->isFocusableWhenDisabled())
+        while (c != nullptr && ! c->isEnabled())
+            c = c->getParentComponent();
+
     return c;
 }
 
